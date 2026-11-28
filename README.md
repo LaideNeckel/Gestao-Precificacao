@@ -13,7 +13,15 @@ npm install
 npm run dev
 ```
 
-Para servir uma compilação estática pelo Live Server, gere a versão conectada com `npm run build` e sirva a pasta `dist` (o workspace já está configurado para isso). Após alterar o código, compile novamente e recarregue a página.
+Para testar pelo Live Server, gere a versão desejada e abra `dist/index.html` com **Open with Live Server**:
+
+```sh
+npm run build:demo # modo demonstração, sem Supabase
+# ou, após configurar o .env:
+npm run build:live # versão conectada ao Supabase
+```
+
+O Live Server já está configurado para servir a pasta `dist`. Após alterar o código, gere a compilação novamente e recarregue a página. Para desenvolvimento com atualização automática, use `npm run dev`.
 
 ### Modo demonstração (opcional)
 
@@ -66,7 +74,7 @@ supabase db push
 - bucket privado `dre-reports`, com políticas de acesso e limite de 10 MB;
 - publicação Realtime para os dados usados pela interface.
 
-Depois de conectar as credenciais, rode `npm run dev` para testar o login, ou `npm run build` para gerar a versão conectada. Para usar o Live Server com Supabase, sirva a pasta `dist` gerada por `npm run build` — não a compilação `build:demo`.
+Depois de conectar as credenciais, rode `npm run dev` para testar o login, ou `npm run build:live` para gerar a versão conectada para o Live Server. Para publicação no GitHub Pages, use `npm run build`.
 
 ### 3. Liberar o primeiro administrador
 
@@ -163,6 +171,7 @@ O app anterior estava em modo de demonstração e não havia um projeto Firebase
 - Um orçamento precisa ser aprovado antes da venda; orçamentos vencidos não podem ser aprovados nem registrados. Registrar a venda verifica e baixa o estoque numa transação no Postgres.
 - A tela e o PDF de orçamentos exibem quem criou e aprovou cada registro; a tela apresenta os responsáveis na última coluna. A migração `20261126140000_quote_approval_name.sql` grava o nome do aprovador e atualiza os registros aprovados existentes.
 - Orçamentos pendentes podem ser recusados; os recusados podem gerar uma nova versão pendente, preservando o registro anterior, ou ser excluídos. Somente orçamentos recusados podem ser excluídos.
+- Orçamentos aprovados ou com venda registrada podem receber cancelamento excepcional com justificativa obrigatória. Se a NF já estiver validada, o faturamento alerta que ela deve ser cancelada; caso contrário, impede sua validação e informa o cancelamento. A migração `20261128115000_exceptional_quote_cancellation.sql` aplica essa regra também no banco.
 - O desconto do orçamento reduz o preço unitário e o total; a venda registra o valor líquido e conserva o percentual/valor do desconto.
 - O preço sugerido é calculado por custo completo + margem, pode ser editado antes de salvar e fica registrado no orçamento. Pix é sempre à vista; Cartão e Boleto aceitam de 1 a 12 parcelas.
 - Após a aprovação, o orçamento pode ser exportado como PDF; orçamentos já convertidos em venda também mantêm essa opção.

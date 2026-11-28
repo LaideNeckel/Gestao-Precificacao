@@ -555,6 +555,9 @@ export async function registerSaleInvoice(saleId, accessKey, invoiceNumber, user
     const snapshot = await getDoc(doc(db, 'sales', saleId));
     if (!snapshot.exists()) throw new Error('Venda não encontrada.');
     const sale = { id: snapshot.id, ...snapshot.data() };
+    if (sale.quoteExceptionallyCancelled) {
+      throw new Error('O orçamento teve um cancelamento excepcional; não é possível validar a NF.');
+    }
     if (isSaleInvoiceValidated(sale) || isSaleInvoiceCancelled(sale)) {
       throw new Error('Esta venda já possui uma NF validada ou cancelada.');
     }
@@ -650,6 +653,116 @@ export async function deleteRejectedQuote(quoteId) {
     return;
   }
   const { error } = await supabase.rpc('delete_rejected_quote', { p_quote_id: quoteId });
+  if (error) throw error;
+}
+
+export async function cancelQuoteOutOfTerm(quote, justification, userId, actorName) {
+  const cleanReason = String(justification || '').trim();
+  if (!quote?.id) throw new Error('Orçamento não encontrado.');
+  if (cleanReason.length < 10) {
+    throw new Error('Informe uma justificativa com pelo menos 10 caracteres para o cancelamento fora do prazo.');
+  }
+  if (!isQuoteExpired(quote)) {
+    throw new Error('Este orçamento ainda está dentro do prazo de validade.');
+  }
+  if (quote.outOfTermCancelled) {
+    throw new Error('Este orçamento já foi cancelado fora do prazo.');
+  }
+  if (!['approved', 'effective'].includes(quote.status)) {
+    throw new Error('Somente orçamentos aprovados ou com venda registrada podem ser cancelados fora do prazo.');
+  }
+
+  if (demoMode) {
+    const cancelledAt = serverTimestamp();
+    writeData((data) => {
+      const quoteIndex = (data.quotes || []).findIndex((item) => item.id === quote.id);
+      if (quoteIndex < 0) throw new Error('Orçamento não encontrado na demonstração.');
+      const currentQuote = data.quotes[quoteIndex];
+      data.quotes[quoteIndex] = {
+        ...currentQuote,
+        outOfTermCancelled: true,
+        outOfTermCancelReason: cleanReason,
+        outOfTermCancelledAt: cancelledAt,
+        outOfTermCancelledBy: userId,
+        outOfTermCancelledByName: actorName,
+      };
+
+      const linkedSaleIndex = (data.sales || []).findIndex(
+        (sale) => sale.id === currentQuote.saleId || sale.quoteId === currentQuote.id,
+      );
+      if (linkedSaleIndex >= 0) {
+        data.sales[linkedSaleIndex] = {
+          ...data.sales[linkedSaleIndex],
+          quoteOutOfTermCancelled: true,
+          quoteOutOfTermCancelReason: cleanReason,
+          quoteOutOfTermCancelledAt: cancelledAt,
+        };
+      }
+    });
+    return;
+  }
+
+  const { error } = await supabase.rpc('cancel_quote_out_of_term', {
+    p_quote_id: quote.id,
+    p_justification: cleanReason,
+  });
+  if (error) throw error;
+}
+
+export async function cancelQuoteExceptionally(quote, justification, userId, actorName) {
+  const cleanReason = String(justification || '').trim();
+  if (!quote?.id) throw new Error('Orçamento não encontrado.');
+  if (cleanReason.length < 10) {
+    throw new Error('Informe uma justificativa com pelo menos 10 caracteres para o cancelamento excepcional.');
+  }
+  if (!['approved', 'effective'].includes(quote.status)) {
+    throw new Error('Somente orçamentos aprovados ou com venda registrada podem ser cancelados excepcionalmente.');
+  }
+  if (quote.exceptionalCancelled || quote.outOfTermCancelled) {
+    throw new Error('Este orçamento já foi cancelado.');
+  }
+
+  if (demoMode) {
+    const cancelledAt = serverTimestamp();
+    writeData((data) => {
+      const quoteIndex = (data.quotes || []).findIndex((item) => item.id === quote.id);
+      if (quoteIndex < 0) throw new Error('Orçamento não encontrado na demonstração.');
+      const currentQuote = data.quotes[quoteIndex];
+      if (!['approved', 'effective'].includes(currentQuote.status)) {
+        throw new Error('Somente orçamentos aprovados ou com venda registrada podem ser cancelados excepcionalmente.');
+      }
+      if (currentQuote.exceptionalCancelled || currentQuote.outOfTermCancelled) {
+        throw new Error('Este orçamento já foi cancelado.');
+      }
+      data.quotes[quoteIndex] = {
+        ...currentQuote,
+        status: 'exceptionally_cancelled',
+        exceptionalCancelled: true,
+        exceptionalCancelReason: cleanReason,
+        exceptionalCancelledAt: cancelledAt,
+        exceptionalCancelledBy: userId,
+        exceptionalCancelledByName: actorName,
+      };
+
+      const linkedSaleIndex = (data.sales || []).findIndex(
+        (sale) => sale.id === currentQuote.saleId || sale.quoteId === currentQuote.id,
+      );
+      if (linkedSaleIndex >= 0) {
+        data.sales[linkedSaleIndex] = {
+          ...data.sales[linkedSaleIndex],
+          quoteExceptionallyCancelled: true,
+          quoteExceptionalCancelReason: cleanReason,
+          quoteExceptionallyCancelledAt: cancelledAt,
+        };
+      }
+    });
+    return;
+  }
+
+  const { error } = await supabase.rpc('cancel_quote_exceptionally', {
+    p_quote_id: quote.id,
+    p_justification: cleanReason,
+  });
   if (error) throw error;
 }
 

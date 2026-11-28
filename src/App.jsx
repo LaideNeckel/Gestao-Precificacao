@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  addDoc, adjustProductStock, approveQuote, authenticateDemo, collection, deleteDoc, deleteRejectedQuote, doc, finalizeQuoteSale, getDemoAdmin, getDoc,
+  addDoc, adjustProductStock, approveQuote, authenticateDemo, cancelQuoteExceptionally, cancelQuoteOutOfTerm, collection, deleteDoc, deleteRejectedQuote, doc, finalizeQuoteSale, getDemoAdmin, getDoc,
   importStockBatch, isQuoteExpired, listChatContacts, listHistoryActors, listProfiles, onSnapshot, query, resetDemoData,
   cancelSaleInvoice, registerSaleInvoice, rejectQuote, sendChatMessage, where, writeBatch,
   serverTimestamp, setDoc, updateDoc,
@@ -360,7 +360,7 @@ function App() {
     <aside className="sidebar">
 
       <div className="nav-caption">MENU PRINCIPAL</div>
-      <nav>{visibleScreens.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${screen === id ? 'selected' : ''}`} onClick={() => setScreen(id)}><Icon size={18} /><span>{label}</span>{id === 'orcamentos' && quotes.filter((quote) => quote.status !== 'effective').length > 0 && <span className="nav-count">{quotes.filter((quote) => quote.status !== 'effective').length}</span>}{id === 'chat' && unreadMessages.length > 0 && <span className="chat-nav-unread-dot" role="img" aria-label="Mensagens não lidas" title="Mensagens não lidas" />}</button>)}</nav>
+      <nav>{visibleScreens.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${screen === id ? 'selected' : ''}`} onClick={() => setScreen(id)}><Icon size={18} /><span>{label}</span>{id === 'orcamentos' && quotes.filter((quote) => quote.status !== 'effective' && !quote.exceptionalCancelled).length > 0 && <span className="nav-count">{quotes.filter((quote) => quote.status !== 'effective' && !quote.exceptionalCancelled).length}</span>}{id === 'chat' && unreadMessages.length > 0 && <span className="chat-nav-unread-dot" role="img" aria-label="Mensagens não lidas" title="Mensagens não lidas" />}</button>)}</nav>
       <div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{(profile.name || user.email || 'U').charAt(0).toUpperCase()}</div><div className="user-details"><strong>{profile.name || user.email}</strong><small>{profile.role === 'admin' ? 'Administrador' : profile.role === 'analyst' ? 'Analista' : 'Usuário autorizado'}</small></div><button className="icon-button logout" title="Sair" onClick={logout}><LogOut size={17} /></button></div></div>
     </aside>
     <main className="main-area"><header className="topbar"><div><p className="breadcrumb">Atrativa <span>/</span> {currentScreen?.label}</p><h1>{currentScreen?.label}</h1></div><div className="topbar-meta"><span className="live-dot" />{demoMode ? 'Demonstração local' : 'Dados sincronizados'}<ChevronDown size={15} /></div></header>
@@ -444,7 +444,7 @@ function HistoryPage({ auditLogs, movements, quotes, sales, profiles }) {
       id: `quote-${item.id}`, createdAt: item.createdAt,
       actorId: item.createdBy, actorName: item.createdByName || profileNames.get(item.createdBy) || '',
       type: 'Orçamento',
-      summary: `Orçamento criado para ${item.customer} · ${item.quantity} un. de ${item.productName} · ${item.status === 'effective' ? 'venda registrada' : item.status === 'approved' ? 'aprovado' : item.status === 'rejected' ? 'recusado' : 'em aberto'}`,
+      summary: `Orçamento criado para ${item.customer} · ${item.quantity} un. de ${item.productName} · ${item.exceptionalCancelled ? 'cancelado excepcionalmente' : item.status === 'effective' ? 'venda registrada' : item.status === 'approved' ? 'aprovado' : item.status === 'rejected' ? 'recusado' : 'em aberto'}`,
     })),
     ...(sales || []).map((item) => ({
       id: `sale-${item.id}`, createdAt: item.createdAt,
@@ -1029,6 +1029,10 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
     customer: '', customerEmail: '', productId: '', quantity: '1', margin: '30',
     unitPrice: '', discountPercent: '0', validityDays: '30', paymentMethod: 'Pix', installments: '1',
   });
+  const [outOfTermQuote, setOutOfTermQuote] = useState(null);
+  const [outOfTermReason, setOutOfTermReason] = useState('');
+  const [exceptionalQuote, setExceptionalQuote] = useState(null);
+  const [exceptionalReason, setExceptionalReason] = useState('');
   const [belowCostQuote, setBelowCostQuote] = useState(null);
   const [shareQuote, setShareQuote] = useState(null);
   const [shareContacts, setShareContacts] = useState([]);
@@ -1446,6 +1450,56 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
     setSharing(false);
   }
 
+  async function confirmOutOfTermCancel(event) {
+    event.preventDefault();
+    if (!outOfTermQuote) return;
+    const succeeded = await onRun(
+      () => cancelQuoteOutOfTerm(
+        outOfTermQuote,
+        outOfTermReason,
+        user.uid,
+        profile?.name || user.email,
+      ),
+      undefined,
+      {
+        action: 'cancel_out_of_term',
+        entity: 'quote',
+        entityId: outOfTermQuote.id,
+        sourceScreen: 'orcamentos',
+        summary: `Cancelou fora do prazo o orçamento de ${outOfTermQuote.customer} (${outOfTermQuote.productName}): ${outOfTermReason.trim()}.`,
+      },
+    );
+    if (succeeded) {
+      setOutOfTermQuote(null);
+      setOutOfTermReason('');
+    }
+  }
+
+  async function confirmExceptionalCancel(event) {
+    event.preventDefault();
+    if (!exceptionalQuote) return;
+    const succeeded = await onRun(
+      () => cancelQuoteExceptionally(
+        exceptionalQuote,
+        exceptionalReason,
+        user.uid,
+        profile?.name || user.email,
+      ),
+      undefined,
+      {
+        action: 'cancel_exceptionally',
+        entity: 'quote',
+        entityId: exceptionalQuote.id,
+        sourceScreen: 'orcamentos',
+        summary: `Cancelou excepcionalmente o orçamento de ${exceptionalQuote.customer} (${exceptionalQuote.productName}): ${exceptionalReason.trim()}.`,
+      },
+    );
+    if (succeeded) {
+      setExceptionalQuote(null);
+      setExceptionalReason('');
+    }
+  }
+
   const sortedQuotes = quotes.slice().sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt));
   const draftProduct = products.find((item) => item.id === quoteDraft.productId);
   const suggestedUnitPrice = draftProduct
@@ -1456,7 +1510,15 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
     <div className="quote-info"><Tag size={18} /><span>O preço sugerido considera custo + margem e pode ser editado. Pix é à vista; Cartão e Boleto permitem até 12 parcelas. O desconto é aplicado ao preço unitário e ao total. Se o valor líquido ficar abaixo do custo, será necessária uma justificativa ao registrar a venda.</span></div>
     <section className="panel table-panel"><div className="table-wrap"><table><thead><tr><th>Cliente</th><th>Produto</th><th>Data</th><th>Validade</th><th>Qtd.</th><th>Pagamento</th><th>Custo unit.</th><th>Preço unit. líquido</th><th>Desconto</th><th>Total</th><th>Status / ações</th><th>Responsáveis</th></tr></thead><tbody>
       {sortedQuotes.map((quote) => {
-        const expired = isQuoteExpired(quote) && quote.status !== 'effective';
+        const isOutOfTermCancelled = Boolean(quote.outOfTermCancelled);
+        const isExceptionallyCancelled = Boolean(quote.exceptionalCancelled);
+        const isCancelled = isOutOfTermCancelled || isExceptionallyCancelled;
+        const expired = isQuoteExpired(quote) && quote.status !== 'effective' && !isCancelled;
+        const canCancelOutOfTerm = !isCancelled
+          && isQuoteExpired(quote)
+          && ['approved', 'effective'].includes(quote.status);
+        const canCancelExceptionally = !isCancelled
+          && ['approved', 'effective'].includes(quote.status);
         const listUnitPrice = Number(quote.listUnitPrice ?? quote.unitPrice);
         return <tr key={quote.id}>
           <td><strong>{quote.customer}</strong>{Number(quote.revisionNumber) > 1 && <small className="table-sub">Revisão {quote.revisionNumber}</small>}{quote.customerEmail && <small className="table-sub">{quote.customerEmail}</small>}</td>
@@ -1472,20 +1534,26 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
           <td><div className="quote-actions">
             <button type="button" className="secondary-button" onClick={() => emailQuote(quote)}><Mail size={14} /> Preparar e-mail</button>
             {canChat(profile) && <button type="button" className="secondary-button" onClick={() => openShareDialog(quote)}><MessageCircle size={14} /> Chat</button>}
-            {quote.status === 'effective' && <span className="regular-tag">Venda registrada</span>}
-            {quote.status === 'rejected' && <span className="below-tag">Recusado</span>}
+            {isExceptionallyCancelled && <span className="below-tag" title={quote.exceptionalCancelReason}>Cancelamento excepcional · {quote.exceptionalCancelReason}</span>}
+            {!isExceptionallyCancelled && isOutOfTermCancelled && <span className="below-tag" title={quote.outOfTermCancelReason}>Cancelado fora do prazo · {quote.outOfTermCancelReason}</span>}
+            {!isCancelled && quote.status === 'effective' && <span className="regular-tag">Venda registrada</span>}
+            {!isCancelled && quote.status === 'rejected' && <span className="below-tag">Recusado</span>}
             {expired && <span className="below-tag">Vencido</span>}
             {['approved', 'effective'].includes(quote.status) && <button type="button" className="secondary-button" onClick={() => exportQuotePdf(quote)}><Download size={14} /> Exportar PDF</button>}
-            {!expired && quote.status === 'pending' && <button type="button" className="small-primary" onClick={() => approveQuoteItem(quote)}>Aprovar orçamento</button>}
-            {quote.status === 'pending' && <button type="button" className="secondary-button" onClick={() => rejectQuoteItem(quote)}><Ban size={14} /> Recusar orçamento</button>}
-            {!expired && quote.status === 'approved' && <button type="button" className="small-primary" onClick={() => concludeQuote(quote)}>Registrar venda</button>}
-            {quote.status === 'rejected' && <><button type="button" className="secondary-button" onClick={() => openQuoteForm(quote)}><RotateCcw size={14} /> Revisar orçamento</button><button type="button" className="secondary-button" onClick={() => removeRejectedQuote(quote)}><Trash2 size={14} /> Excluir orçamento</button></>}
-            {!['pending', 'approved', 'effective', 'rejected'].includes(quote.status) && <span className="regular-tag">Em aberto</span>}
+            {!isCancelled && !expired && quote.status === 'pending' && <button type="button" className="small-primary" onClick={() => approveQuoteItem(quote)}>Aprovar orçamento</button>}
+            {!isCancelled && quote.status === 'pending' && <button type="button" className="secondary-button" onClick={() => rejectQuoteItem(quote)}><Ban size={14} /> Recusar orçamento</button>}
+            {!isCancelled && !expired && quote.status === 'approved' && <button type="button" className="small-primary" onClick={() => concludeQuote(quote)}>Registrar venda</button>}
+            {canCancelOutOfTerm && <button type="button" className="secondary-button danger-text" onClick={() => { setOutOfTermQuote(quote); setOutOfTermReason(''); }}><Ban size={14} /> Cancelar fora do prazo</button>}
+            {canCancelExceptionally && <button type="button" className="secondary-button danger-text" onClick={() => { setExceptionalQuote(quote); setExceptionalReason(''); }}><Ban size={14} /> Cancelar excepcionalmente</button>}
+            {!isCancelled && quote.status === 'rejected' && <><button type="button" className="secondary-button" onClick={() => openQuoteForm(quote)}><RotateCcw size={14} /> Revisar orçamento</button><button type="button" className="secondary-button" onClick={() => removeRejectedQuote(quote)}><Trash2 size={14} /> Excluir orçamento</button></>}
+            {!isCancelled && !['pending', 'approved', 'effective', 'rejected'].includes(quote.status) && <span className="regular-tag">Em aberto</span>}
           </div></td>
           <td><div className="quote-responsibles"><div><span>Criado por</span><strong>{quoteCreatorName(quote)}</strong></div><div><span>Aprovado por</span><strong>{quoteApproverName(quote)}</strong></div></div></td>
         </tr>;
       })}
     </tbody></table>{!quotes.length && <div className="empty-state"><FileText size={26} /><p>Nenhum orçamento criado.</p></div>}</div></section>
+    {outOfTermQuote && <Modal title="Cancelar orçamento fora do prazo" onClose={() => { setOutOfTermQuote(null); setOutOfTermReason(''); }}><form className="modal-form" onSubmit={confirmOutOfTermCancel}><div className="cost-note"><Ban size={18} /><p><strong>{outOfTermQuote.customer}</strong> · {outOfTermQuote.productName} · vencido em {dateOnlyLabel(outOfTermQuote.validUntil)}. Após confirmar, o orçamento não poderá ser editado.</p></div><Field label="Justificativa obrigatória (mínimo 10 caracteres)"><textarea name="justification" required minLength="10" rows="4" value={outOfTermReason} onChange={(event) => setOutOfTermReason(event.currentTarget.value)} placeholder="Informe o motivo do cancelamento fora do prazo…" autoFocus /></Field><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOutOfTermQuote(null); setOutOfTermReason(''); }}>Voltar</button><button className="primary-button" disabled={outOfTermReason.trim().length < 10}><Ban size={15} /> Confirmar cancelamento</button></div></form></Modal>}
+    {exceptionalQuote && <Modal title="Cancelamento excepcional do orçamento" onClose={() => { setExceptionalQuote(null); setExceptionalReason(''); }}><form className="modal-form" onSubmit={confirmExceptionalCancel}><div className="cost-note"><Ban size={18} /><p><strong>{exceptionalQuote.customer}</strong> · {exceptionalQuote.productName}. Este orçamento já foi aprovado ou teve a venda registrada. O cancelamento não poderá ser desfeito.</p></div><Field label="Justificativa obrigatória (mínimo 10 caracteres)"><textarea name="justification" required minLength="10" rows="4" value={exceptionalReason} onChange={(event) => setExceptionalReason(event.currentTarget.value)} placeholder="Informe o motivo do cancelamento excepcional…" autoFocus /></Field><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setExceptionalQuote(null); setExceptionalReason(''); }}>Voltar</button><button className="primary-button" disabled={exceptionalReason.trim().length < 10}><Ban size={15} /> Confirmar cancelamento</button></div></form></Modal>}
     {belowCostQuote && <Modal title="Autorizar venda abaixo do custo" onClose={() => setBelowCostQuote(null)}><form className="modal-form" onSubmit={authorizeBelowCost}><div className="cost-note"><ShieldCheck size={18} /><p><strong>{belowCostQuote.productName}</strong> será vendido por {money(belowCostQuote.unitPrice)} por unidade, abaixo do custo de {money(belowCostQuote.unitCost)}. Registre a justificativa para liberar a venda.</p></div><Field label="Justificativa (mínimo 10 caracteres)"><textarea name="justification" required minLength="10" rows="4" autoFocus /></Field><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setBelowCostQuote(null)}>Cancelar</button><button className="primary-button"><ShieldCheck size={16} /> Registrar venda</button></div></form></Modal>}
     {shareQuote && <Modal title="Compartilhar orçamento pelo chat" onClose={() => !sharing && setShareQuote(null)} closeDisabled={sharing}><form className="modal-form" onSubmit={shareQuoteByChat}>
       {shareError && <p className="error-text" role="alert">{shareError}</p>}
@@ -1514,7 +1582,7 @@ function SalesPage({ sales }) {
   return <><div className="sales-summary"><div className="metric-icon green"><BadgeDollarSign size={20} /></div><div><span>Faturamento registrado</span><strong>{money(total)}</strong></div><div className="summary-divider" /><div><span>Vendas concluídas</span><strong>{sales.length}</strong></div></div><section className="panel table-panel"><div className="panel-heading"><div><h2>Histórico de vendas</h2><p className="muted">Somente vendas efetivamente concluídas a partir dos orçamentos.</p></div></div><SalesTable sales={sales.slice().sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt))} empty="As vendas serão exibidas após efetivar um orçamento." /></section></>;
 }
 
-function BillingPage({ sales, onRun, user, profile }) {
+function BillingPage({ sales, quotes, onRun, user, profile }) {
   const [invoiceSale, setInvoiceSale] = useState(null);
   const [invoiceMode, setInvoiceMode] = useState('validate');
   const [invoiceKey, setInvoiceKey] = useState('');
@@ -1527,6 +1595,16 @@ function BillingPage({ sales, onRun, user, profile }) {
   const orderedSales = sales.slice().sort((a, b) => timeValue(b.createdAt || b.soldAt) - timeValue(a.createdAt || a.soldAt));
   const validKey = isValidInvoiceAccessKey(invoiceKey);
   const validInvoiceNumber = isInvoiceNumberProvided(invoiceNumber);
+  const cancelledQuoteMap = new Map(
+    (quotes || [])
+      .filter((quote) => quote.outOfTermCancelled)
+      .map((quote) => [quote.id, quote]),
+  );
+  const exceptionallyCancelledQuoteMap = new Map(
+    (quotes || [])
+      .filter((quote) => quote.exceptionalCancelled)
+      .map((quote) => [quote.id, quote]),
+  );
 
   function openInvoice(sale, mode = 'validate') {
     setInvoiceSale(sale);
@@ -1623,6 +1701,14 @@ function BillingPage({ sales, onRun, user, profile }) {
         {orderedSales.map((sale) => {
           const validated = isSaleInvoiceValidated(sale);
           const cancelled = isSaleInvoiceCancelled(sale);
+          const linkedCancelledQuote = sale.quoteOutOfTermCancelled
+            || cancelledQuoteMap.has(sale.quoteId)
+            || (quotes || []).some((quote) => quote.outOfTermCancelled && quote.saleId === sale.id);
+          const linkedExceptionalCancellation = sale.quoteExceptionallyCancelled
+            || exceptionallyCancelledQuoteMap.has(sale.quoteId)
+            || (quotes || []).some((quote) => quote.exceptionalCancelled && quote.saleId === sale.id);
+          const mustCancelEmittedInvoice = (linkedCancelledQuote || linkedExceptionalCancellation) && validated && !cancelled;
+          const blockEmissionDueToQuoteCancel = (linkedCancelledQuote || linkedExceptionalCancellation) && !validated && !cancelled;
           return <tr key={sale.id}>
             <td><strong>{sale.productName}</strong></td>
             <td>{sale.customer || '—'}</td>
@@ -1631,11 +1717,17 @@ function BillingPage({ sales, onRun, user, profile }) {
             <td><strong>{sale.invoiceNumber || '—'}</strong>{cancelled && <small className="table-sub">Cancelamento: {sale.invoiceCancellationNumber}</small>}</td>
             <td>{cancelled
               ? <span className="below-tag invoice-status">NF cancelada</span>
+              : mustCancelEmittedInvoice
+              ? <span className="below-tag invoice-status" role="alert">Orçamento cancelado — NF deve ser cancelada</span>
+              : blockEmissionDueToQuoteCancel
+              ? <span className="below-tag invoice-status" role="alert">Orçamento cancelado — validação de NF bloqueada</span>
               : validated
               ? <span className="regular-tag invoice-status"><Check size={13} /> NF validada</span>
-              : <span className="below-tag invoice-status">Pendente</span>}</td>
+              : <span className="below-tag invoice-status">Pendente</span>}
+              {linkedExceptionalCancellation && !cancelled && <small className="table-sub warning-text" role="alert">Este orçamento teve um cancelamento excepcional. {validated ? 'A nota fiscal precisa ser cancelada.' : 'A validação da nota fiscal está bloqueada.'}</small>}
+            </td>
             <td><div className="button-group invoice-row-actions">
-              <button className="secondary-button" onClick={() => openInvoice(sale)} disabled={validated || cancelled}><FileText size={15} /> Validar NF</button>
+              <button className="secondary-button" onClick={() => openInvoice(sale)} disabled={validated || cancelled || blockEmissionDueToQuoteCancel}><FileText size={15} /> Validar NF</button>
               {validated && !cancelled && <button className="secondary-button" onClick={() => openInvoice(sale, 'cancel')}><Ban size={14} /> Cancelar NF</button>}
               {cancelled && <span className="below-tag">Encerrada</span>}
             </div></td>
