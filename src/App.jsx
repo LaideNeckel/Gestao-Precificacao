@@ -38,6 +38,12 @@ const dateLabel = (value) => {
   return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString('pt-BR') : '—';
 };
 const dateOnlyValue = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const dateFilterValue = (value) => {
+  if (value == null || value === '') return '';
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = value && typeof value.toDate === 'function' ? value.toDate() : new Date(value);
+  return date && !Number.isNaN(date.getTime()) ? dateOnlyValue(date) : '';
+};
 const dateOnlyLabel = (value) => {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
   if (!match) return dateLabel(value);
@@ -1025,6 +1031,13 @@ function StockPage({ products, expenses, movements, onRun, user, profile, active
 function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile, activeDreReport }) {
   const [modal, setModal] = useState(false);
   const [revisionQuote, setRevisionQuote] = useState(null);
+  const [customerFilter, setCustomerFilter] = useState('');
+  const [quoteDateFrom, setQuoteDateFrom] = useState('');
+  const [quoteDateTo, setQuoteDateTo] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [summaryPeriod, setSummaryPeriod] = useState('month');
+  const [customPeriodStart, setCustomPeriodStart] = useState(`${dateOnlyValue(new Date()).slice(0, 7)}-01`);
+  const [customPeriodEnd, setCustomPeriodEnd] = useState(dateOnlyValue(new Date()));
   const [quoteDraft, setQuoteDraft] = useState({
     customer: '', customerEmail: '', productId: '', quantity: '1', margin: '30',
     unitPrice: '', discountPercent: '0', validityDays: '30', paymentMethod: 'Pix', installments: '1',
@@ -1500,16 +1513,72 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
     }
   }
 
+  const today = dateOnlyValue(new Date());
+  const summaryPeriodStart = summaryPeriod === 'today'
+    ? today
+    : summaryPeriod === '7days'
+      ? dateOnlyValue(new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() - 6))
+      : summaryPeriod === 'month'
+        ? `${today.slice(0, 7)}-01`
+        : summaryPeriod === 'year'
+          ? `${today.slice(0, 4)}-01-01`
+          : summaryPeriod === 'custom' ? customPeriodStart : '';
+  const summaryPeriodEnd = summaryPeriod === 'custom' ? customPeriodEnd : summaryPeriod === 'all' ? '' : today;
+  const inSummaryPeriod = (value) => {
+    const date = dateFilterValue(value);
+    return Boolean(date)
+      && (!summaryPeriodStart || date >= summaryPeriodStart)
+      && (!summaryPeriodEnd || date <= summaryPeriodEnd);
+  };
+  const summaryMetrics = [
+    { title: 'Realizados', icon: FileText, tone: 'blue', count: quotes.filter((quote) => inSummaryPeriod(quote.createdAt)).length },
+    { title: 'Aprovados', icon: Check, tone: 'green', count: quotes.filter((quote) => inSummaryPeriod(quote.approvedAt)).length },
+    { title: 'Recusados', icon: Ban, tone: 'red', count: quotes.filter((quote) => inSummaryPeriod(quote.rejectedAt)).length },
+    { title: 'Vendidos', icon: ShoppingCart, tone: 'violet', count: quotes.filter((quote) => inSummaryPeriod(quote.soldAt)).length },
+    { title: 'Cancelados excepcionalmente', icon: CircleDollarSign, tone: 'amber', count: quotes.filter((quote) => quote.exceptionalCancelled && inSummaryPeriod(quote.exceptionalCancelledAt || quote.createdAt)).length },
+  ];
   const sortedQuotes = quotes.slice().sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt));
+  const filteredQuotes = sortedQuotes.filter((quote) => {
+    const customerMatches = String(quote.customer || '').toLocaleLowerCase('pt-BR').includes(customerFilter.trim().toLocaleLowerCase('pt-BR'));
+    const quoteDate = dateFilterValue(quote.createdAt);
+    const dateMatches = (!quoteDateFrom || (quoteDate && quoteDate >= quoteDateFrom))
+      && (!quoteDateTo || (quoteDate && quoteDate <= quoteDateTo));
+    const isCancelled = Boolean(quote.exceptionalCancelled || quote.outOfTermCancelled);
+    const expired = isQuoteExpired(quote) && quote.status !== 'effective' && !isCancelled;
+    const quoteStatus = quote.exceptionalCancelled ? 'exceptional'
+      : quote.outOfTermCancelled ? 'out-of-term'
+        : quote.status === 'effective' ? 'sold'
+          : quote.status === 'rejected' ? 'rejected'
+            : quote.status === 'approved' ? 'approved'
+              : expired ? 'expired'
+                : quote.status === 'pending' ? 'pending' : 'open';
+    return customerMatches && dateMatches && (!statusFilter || quoteStatus === statusFilter);
+  });
   const draftProduct = products.find((item) => item.id === quoteDraft.productId);
   const suggestedUnitPrice = draftProduct
     ? roundMoney(productCost(draftProduct, products, expenses, activeDreReport) * (1 + asNumber(quoteDraft.margin) / 100))
     : 0;
   return <>
     <div className="action-row"><div><h2>Simulação e acompanhamento</h2><p className="muted">Crie, aprove e registre a venda de orçamentos dentro do prazo de validade.</p></div><button className="primary-button" onClick={() => openQuoteForm()}><Plus size={17} /> Novo orçamento</button></div>
+    <section className="panel quote-summary">
+      <div className="quote-summary-heading"><div><h2>Indicadores de orçamentos</h2><p className="muted">Totais por data de cada etapa do orçamento.</p></div>
+        <Field label="Período dos indicadores" className="quote-period-field"><select value={summaryPeriod} onChange={(event) => setSummaryPeriod(event.currentTarget.value)}><option value="today">Hoje</option><option value="7days">Últimos 7 dias</option><option value="month">Este mês</option><option value="year">Este ano</option><option value="all">Todo o período</option><option value="custom">Período específico</option></select></Field>
+      </div>
+      {summaryPeriod === 'custom' && <div className="quote-custom-period"><Field label="De"><input type="date" value={customPeriodStart} max={customPeriodEnd || undefined} onChange={(event) => setCustomPeriodStart(event.currentTarget.value)} /></Field><Field label="Até"><input type="date" value={customPeriodEnd} min={customPeriodStart || undefined} onChange={(event) => setCustomPeriodEnd(event.currentTarget.value)} /></Field></div>}
+      <div className="quote-summary-grid">{summaryMetrics.map(({ title, icon: Icon, tone, count }) => <article className={`quote-summary-card ${tone}`} key={title}><div><Icon size={17} /></div><p>{title}</p><strong>{count}</strong></article>)}</div>
+    </section>
+    <section className="panel quote-filters">
+      <h2>Filtros dos orçamentos</h2>
+      <div className="quote-filter-grid">
+        <Field label="Cliente"><input type="search" value={customerFilter} onChange={(event) => setCustomerFilter(event.currentTarget.value)} placeholder="Buscar cliente" /></Field>
+        <Field label="Data de"><input type="date" value={quoteDateFrom} max={quoteDateTo || undefined} onChange={(event) => setQuoteDateFrom(event.currentTarget.value)} /></Field>
+        <Field label="Data até"><input type="date" value={quoteDateTo} min={quoteDateFrom || undefined} onChange={(event) => setQuoteDateTo(event.currentTarget.value)} /></Field>
+        <Field label="Status / ações"><select value={statusFilter} onChange={(event) => setStatusFilter(event.currentTarget.value)}><option value="">Todos os status</option><option value="pending">Pendente</option><option value="approved">Aprovado</option><option value="rejected">Recusado</option><option value="sold">Venda registrada</option><option value="exceptional">Cancelado excepcionalmente</option><option value="out-of-term">Cancelado fora do prazo</option><option value="expired">Vencido</option><option value="open">Em aberto</option></select></Field>
+      </div>
+    </section>
     <div className="quote-info"><Tag size={18} /><span>O preço sugerido considera custo + margem e pode ser editado. Pix é à vista; Cartão e Boleto permitem até 12 parcelas. O desconto é aplicado ao preço unitário e ao total. Se o valor líquido ficar abaixo do custo, será necessária uma justificativa ao registrar a venda.</span></div>
-    <section className="panel table-panel"><div className="table-wrap"><table><thead><tr><th>Cliente</th><th>Produto</th><th>Data</th><th>Validade</th><th>Qtd.</th><th>Pagamento</th><th>Custo unit.</th><th>Preço unit. líquido</th><th>Desconto</th><th>Total</th><th>Status / ações</th><th>Responsáveis</th></tr></thead><tbody>
-      {sortedQuotes.map((quote) => {
+    <section className="panel table-panel"><div className="table-wrap"><table><thead><tr><th>Cliente</th><th>Produto</th><th>Data</th><th>Validade</th><th>Qtd.</th><th>Pagamento</th><th>Custo unit.</th><th>Preço unit. líquido</th><th>Desconto</th><th>Total</th><th>Status / ações</th></tr></thead><tbody>
+      {filteredQuotes.map((quote) => {
         const isOutOfTermCancelled = Boolean(quote.outOfTermCancelled);
         const isExceptionallyCancelled = Boolean(quote.exceptionalCancelled);
         const isCancelled = isOutOfTermCancelled || isExceptionallyCancelled;
@@ -1541,17 +1610,16 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
             {expired && <span className="below-tag">Vencido</span>}
             {['approved', 'effective'].includes(quote.status) && <button type="button" className="secondary-button" onClick={() => exportQuotePdf(quote)}><Download size={14} /> Exportar PDF</button>}
             {!isCancelled && !expired && quote.status === 'pending' && <button type="button" className="small-primary" onClick={() => approveQuoteItem(quote)}>Aprovar orçamento</button>}
-            {!isCancelled && quote.status === 'pending' && <button type="button" className="secondary-button" onClick={() => rejectQuoteItem(quote)}><Ban size={14} /> Recusar orçamento</button>}
+            {!isCancelled && quote.status === 'pending' && <button type="button" className="secondary-button quote-reject-button" onClick={() => rejectQuoteItem(quote)}><Ban size={14} /> Recusar orçamento</button>}
             {!isCancelled && !expired && quote.status === 'approved' && <button type="button" className="small-primary" onClick={() => concludeQuote(quote)}>Registrar venda</button>}
             {canCancelOutOfTerm && <button type="button" className="secondary-button danger-text" onClick={() => { setOutOfTermQuote(quote); setOutOfTermReason(''); }}><Ban size={14} /> Cancelar fora do prazo</button>}
             {canCancelExceptionally && <button type="button" className="secondary-button danger-text" onClick={() => { setExceptionalQuote(quote); setExceptionalReason(''); }}><Ban size={14} /> Cancelar excepcionalmente</button>}
             {!isCancelled && quote.status === 'rejected' && <><button type="button" className="secondary-button" onClick={() => openQuoteForm(quote)}><RotateCcw size={14} /> Revisar orçamento</button><button type="button" className="secondary-button" onClick={() => removeRejectedQuote(quote)}><Trash2 size={14} /> Excluir orçamento</button></>}
             {!isCancelled && !['pending', 'approved', 'effective', 'rejected'].includes(quote.status) && <span className="regular-tag">Em aberto</span>}
           </div></td>
-          <td><div className="quote-responsibles"><div><span>Criado por</span><strong>{quoteCreatorName(quote)}</strong></div><div><span>Aprovado por</span><strong>{quoteApproverName(quote)}</strong></div></div></td>
         </tr>;
       })}
-    </tbody></table>{!quotes.length && <div className="empty-state"><FileText size={26} /><p>Nenhum orçamento criado.</p></div>}</div></section>
+    </tbody></table>{!filteredQuotes.length && <div className="empty-state"><FileText size={26} /><p>{quotes.length ? 'Nenhum orçamento corresponde aos filtros.' : 'Nenhum orçamento criado.'}</p></div>}</div></section>
     {outOfTermQuote && <Modal title="Cancelar orçamento fora do prazo" onClose={() => { setOutOfTermQuote(null); setOutOfTermReason(''); }}><form className="modal-form" onSubmit={confirmOutOfTermCancel}><div className="cost-note"><Ban size={18} /><p><strong>{outOfTermQuote.customer}</strong> · {outOfTermQuote.productName} · vencido em {dateOnlyLabel(outOfTermQuote.validUntil)}. Após confirmar, o orçamento não poderá ser editado.</p></div><Field label="Justificativa obrigatória (mínimo 10 caracteres)"><textarea name="justification" required minLength="10" rows="4" value={outOfTermReason} onChange={(event) => setOutOfTermReason(event.currentTarget.value)} placeholder="Informe o motivo do cancelamento fora do prazo…" autoFocus /></Field><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setOutOfTermQuote(null); setOutOfTermReason(''); }}>Voltar</button><button className="primary-button" disabled={outOfTermReason.trim().length < 10}><Ban size={15} /> Confirmar cancelamento</button></div></form></Modal>}
     {exceptionalQuote && <Modal title="Cancelamento excepcional do orçamento" onClose={() => { setExceptionalQuote(null); setExceptionalReason(''); }}><form className="modal-form" onSubmit={confirmExceptionalCancel}><div className="cost-note"><Ban size={18} /><p><strong>{exceptionalQuote.customer}</strong> · {exceptionalQuote.productName}. Este orçamento já foi aprovado ou teve a venda registrada. O cancelamento não poderá ser desfeito.</p></div><Field label="Justificativa obrigatória (mínimo 10 caracteres)"><textarea name="justification" required minLength="10" rows="4" value={exceptionalReason} onChange={(event) => setExceptionalReason(event.currentTarget.value)} placeholder="Informe o motivo do cancelamento excepcional…" autoFocus /></Field><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => { setExceptionalQuote(null); setExceptionalReason(''); }}>Voltar</button><button className="primary-button" disabled={exceptionalReason.trim().length < 10}><Ban size={15} /> Confirmar cancelamento</button></div></form></Modal>}
     {belowCostQuote && <Modal title="Autorizar venda abaixo do custo" onClose={() => setBelowCostQuote(null)}><form className="modal-form" onSubmit={authorizeBelowCost}><div className="cost-note"><ShieldCheck size={18} /><p><strong>{belowCostQuote.productName}</strong> será vendido por {money(belowCostQuote.unitPrice)} por unidade, abaixo do custo de {money(belowCostQuote.unitCost)}. Registre a justificativa para liberar a venda.</p></div><Field label="Justificativa (mínimo 10 caracteres)"><textarea name="justification" required minLength="10" rows="4" autoFocus /></Field><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setBelowCostQuote(null)}>Cancelar</button><button className="primary-button"><ShieldCheck size={16} /> Registrar venda</button></div></form></Modal>}
@@ -1589,10 +1657,13 @@ function BillingPage({ sales, quotes, onRun, user, profile }) {
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [invoiceError, setInvoiceError] = useState('');
   const [invoiceNotice, setInvoiceNotice] = useState('');
-  const total = sales.reduce((sum, sale) => sum + (Number(sale.total) || 0), 0);
-  const validatedSales = sales.filter((sale) => isSaleInvoiceValidated(sale) && !isSaleInvoiceCancelled(sale));
-  const pendingSales = sales.filter((sale) => !isSaleInvoiceValidated(sale) && !isSaleInvoiceCancelled(sale)).length;
-  const orderedSales = sales.slice().sort((a, b) => timeValue(b.createdAt || b.soldAt) - timeValue(a.createdAt || a.soldAt));
+  const [customerFilter, setCustomerFilter] = useState('');
+  const [saleDateFrom, setSaleDateFrom] = useState('');
+  const [saleDateTo, setSaleDateTo] = useState('');
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('');
+  const [summaryPeriod, setSummaryPeriod] = useState('month');
+  const [customPeriodStart, setCustomPeriodStart] = useState(`${dateOnlyValue(new Date()).slice(0, 7)}-01`);
+  const [customPeriodEnd, setCustomPeriodEnd] = useState(dateOnlyValue(new Date()));
   const validKey = isValidInvoiceAccessKey(invoiceKey);
   const validInvoiceNumber = isInvoiceNumberProvided(invoiceNumber);
   const cancelledQuoteMap = new Map(
@@ -1605,7 +1676,57 @@ function BillingPage({ sales, quotes, onRun, user, profile }) {
       .filter((quote) => quote.exceptionalCancelled)
       .map((quote) => [quote.id, quote]),
   );
-
+  const invoiceRows = sales.map((sale) => {
+    const validated = isSaleInvoiceValidated(sale);
+    const cancelled = isSaleInvoiceCancelled(sale);
+    const linkedCancelledQuote = sale.quoteOutOfTermCancelled
+      || cancelledQuoteMap.has(sale.quoteId)
+      || (quotes || []).some((quote) => quote.outOfTermCancelled && quote.saleId === sale.id);
+    const linkedExceptionalCancellation = sale.quoteExceptionallyCancelled
+      || exceptionallyCancelledQuoteMap.has(sale.quoteId)
+      || (quotes || []).some((quote) => quote.exceptionalCancelled && quote.saleId === sale.id);
+    const mustCancelEmittedInvoice = (linkedCancelledQuote || linkedExceptionalCancellation) && validated && !cancelled;
+    const blockEmissionDueToQuoteCancel = (linkedCancelledQuote || linkedExceptionalCancellation) && !validated && !cancelled;
+    const status = cancelled ? 'cancelled'
+      : mustCancelEmittedInvoice ? 'cancellation-pending'
+        : blockEmissionDueToQuoteCancel ? 'blocked'
+          : validated ? 'validated' : 'pending';
+    return {
+      sale, validated, cancelled, linkedExceptionalCancellation,
+      mustCancelEmittedInvoice, blockEmissionDueToQuoteCancel, status,
+    };
+  }).sort((a, b) => timeValue(b.sale.createdAt || b.sale.soldAt) - timeValue(a.sale.createdAt || a.sale.soldAt));
+  const today = dateOnlyValue(new Date());
+  const summaryPeriodStart = summaryPeriod === 'today'
+    ? today
+    : summaryPeriod === '7days'
+      ? dateOnlyValue(new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() - 6))
+      : summaryPeriod === 'month'
+        ? `${today.slice(0, 7)}-01`
+        : summaryPeriod === 'year'
+          ? `${today.slice(0, 4)}-01-01`
+          : summaryPeriod === 'custom' ? customPeriodStart : '';
+  const summaryPeriodEnd = summaryPeriod === 'custom' ? customPeriodEnd : summaryPeriod === 'all' ? '' : today;
+  const inSummaryPeriod = (sale) => {
+    if (summaryPeriod === 'all') return true;
+    const date = dateFilterValue(sale.createdAt || sale.soldAt);
+    return Boolean(date)
+      && (!summaryPeriodStart || date >= summaryPeriodStart)
+      && (!summaryPeriodEnd || date <= summaryPeriodEnd);
+  };
+  const summaryRows = invoiceRows.filter(({ sale }) => inSummaryPeriod(sale));
+  const total = summaryRows.reduce((sum, { sale }) => sum + (Number(sale.total) || 0), 0);
+  const validatedSales = summaryRows.filter(({ validated, cancelled }) => validated && !cancelled);
+  const pendingSales = summaryRows.filter(({ status }) => status === 'pending').length;
+  const cancelledSales = summaryRows.filter(({ cancelled }) => cancelled).length;
+  const pendingCancellationSales = summaryRows.filter(({ mustCancelEmittedInvoice }) => mustCancelEmittedInvoice).length;
+  const filteredInvoiceRows = invoiceRows.filter(({ sale, status }) => {
+    const customerMatches = String(sale.customer || '').toLocaleLowerCase('pt-BR').includes(customerFilter.trim().toLocaleLowerCase('pt-BR'));
+    const saleDate = dateFilterValue(sale.createdAt || sale.soldAt);
+    const dateMatches = (!saleDateFrom || (saleDate && saleDate >= saleDateFrom))
+      && (!saleDateTo || (saleDate && saleDate <= saleDateTo));
+    return customerMatches && dateMatches && (!invoiceStatusFilter || status === invoiceStatusFilter);
+  });
   function openInvoice(sale, mode = 'validate') {
     setInvoiceSale(sale);
     setInvoiceMode(mode);
@@ -1691,34 +1812,41 @@ function BillingPage({ sales, quotes, onRun, user, profile }) {
 
   return <>
     <div className="welcome-row"><div><h2>Notas fiscais das vendas</h2><p className="muted">Vendas registradas a partir de orçamentos concluídos.</p></div></div>
-    <div className="metric-grid billing-metric-grid">
-      <article className="metric-card"><div className="metric-icon green"><BadgeDollarSign size={19} /></div><p>Faturamento total</p><strong>{money(total)}</strong><small>{sales.length} vendas registradas</small></article>
-      <article className="metric-card"><div className="metric-icon blue"><FileText size={19} /></div><p>Notas validadas</p><strong>{validatedSales.length}</strong><small>Com chave de acesso registrada</small></article>
-      <article className="metric-card"><div className="metric-icon amber"><ClipboardList size={19} /></div><p>Pendentes de NF</p><strong>{pendingSales}</strong><small>Vendas sem validação registrada</small></article>
-    </div>
+    <section className="panel invoice-summary-filter">
+      <div className="invoice-summary-heading"><div><h2>Indicadores de faturamento</h2><p className="muted">Os indicadores consideram a data da venda.</p></div>
+        <Field label="Período dos indicadores" className="invoice-period-field"><select value={summaryPeriod} onChange={(event) => setSummaryPeriod(event.currentTarget.value)}><option value="today">Hoje</option><option value="7days">Últimos 7 dias</option><option value="month">Este mês</option><option value="year">Este ano</option><option value="all">Todo o período</option><option value="custom">Período específico</option></select></Field>
+      </div>
+      {summaryPeriod === 'custom' && <div className="invoice-custom-period"><Field label="De"><input type="date" value={customPeriodStart} max={customPeriodEnd || undefined} onChange={(event) => setCustomPeriodStart(event.currentTarget.value)} /></Field><Field label="Até"><input type="date" value={customPeriodEnd} min={customPeriodStart || undefined} onChange={(event) => setCustomPeriodEnd(event.currentTarget.value)} /></Field></div>}
+      <div className="metric-grid billing-metric-grid">
+        <article className="metric-card"><div className="metric-icon green"><BadgeDollarSign size={19} /></div><p>Faturamento total</p><strong>{money(total)}</strong><small>{summaryRows.length} vendas no período</small></article>
+        <article className="metric-card"><div className="metric-icon blue"><FileText size={19} /></div><p>Notas validadas</p><strong>{validatedSales.length}</strong><small>Com chave de acesso registrada</small></article>
+        <article className="metric-card"><div className="metric-icon amber"><ClipboardList size={19} /></div><p>Pendentes de NF</p><strong>{pendingSales}</strong><small>Vendas sem validação registrada</small></article>
+        <article className="metric-card"><div className="metric-icon red"><Ban size={19} /></div><p>Notas canceladas</p><strong>{cancelledSales}</strong><small>Cancelamentos registrados</small></article>
+        <article className="metric-card"><div className="metric-icon violet"><RotateCcw size={19} /></div><p>Pendentes de cancelamento</p><strong>{pendingCancellationSales}</strong><small>NF de venda ainda não cancelada</small></article>
+      </div>
+    </section>
+    <section className="panel invoice-filters">
+      <h2>Filtros de faturamento</h2>
+      <div className="invoice-filter-grid">
+        <Field label="Cliente"><input type="search" value={customerFilter} onChange={(event) => setCustomerFilter(event.currentTarget.value)} placeholder="Buscar cliente" /></Field>
+        <Field label="Data de"><input type="date" value={saleDateFrom} max={saleDateTo || undefined} onChange={(event) => setSaleDateFrom(event.currentTarget.value)} /></Field>
+        <Field label="Data até"><input type="date" value={saleDateTo} min={saleDateFrom || undefined} onChange={(event) => setSaleDateTo(event.currentTarget.value)} /></Field>
+        <Field label="Status"><select value={invoiceStatusFilter} onChange={(event) => setInvoiceStatusFilter(event.currentTarget.value)}><option value="">Todos os status</option><option value="pending">Pendente de NF</option><option value="validated">NF validada</option><option value="cancellation-pending">Pendente de cancelamento</option><option value="cancelled">NF cancelada</option><option value="blocked">Validação bloqueada</option></select></Field>
+      </div>
+    </section>
     <section className="panel table-panel"><div className="panel-heading"><div><h2>Vendas para faturamento</h2><p className="muted">Informe a chave da nota emitida e confirme sua autorização no portal oficial da SEF/SC.</p></div></div>
-      <div className="table-wrap"><table><thead><tr><th>Produto</th><th>Cliente</th><th>Data da venda</th><th>Total</th><th>Nº NF</th><th>Nota fiscal</th><th>Ação</th></tr></thead><tbody>
-        {orderedSales.map((sale) => {
-          const validated = isSaleInvoiceValidated(sale);
-          const cancelled = isSaleInvoiceCancelled(sale);
-          const linkedCancelledQuote = sale.quoteOutOfTermCancelled
-            || cancelledQuoteMap.has(sale.quoteId)
-            || (quotes || []).some((quote) => quote.outOfTermCancelled && quote.saleId === sale.id);
-          const linkedExceptionalCancellation = sale.quoteExceptionallyCancelled
-            || exceptionallyCancelledQuoteMap.has(sale.quoteId)
-            || (quotes || []).some((quote) => quote.exceptionalCancelled && quote.saleId === sale.id);
-          const mustCancelEmittedInvoice = (linkedCancelledQuote || linkedExceptionalCancellation) && validated && !cancelled;
-          const blockEmissionDueToQuoteCancel = (linkedCancelledQuote || linkedExceptionalCancellation) && !validated && !cancelled;
+      <div className="table-wrap"><table><thead><tr><th>Cliente</th><th>Produto</th><th>Data da venda</th><th>Total</th><th>Nº NF</th><th>Status</th><th>Ação</th></tr></thead><tbody>
+        {filteredInvoiceRows.map(({ sale, validated, cancelled, linkedExceptionalCancellation, mustCancelEmittedInvoice, blockEmissionDueToQuoteCancel }) => {
           return <tr key={sale.id}>
-            <td><strong>{sale.productName}</strong></td>
             <td>{sale.customer || '—'}</td>
+            <td><strong>{sale.productName}</strong></td>
             <td>{dateLabel(sale.createdAt || sale.soldAt)}</td>
             <td><strong>{money(sale.total)}</strong></td>
             <td><strong>{sale.invoiceNumber || '—'}</strong>{cancelled && <small className="table-sub">Cancelamento: {sale.invoiceCancellationNumber}</small>}</td>
             <td>{cancelled
               ? <span className="below-tag invoice-status">NF cancelada</span>
               : mustCancelEmittedInvoice
-              ? <span className="below-tag invoice-status" role="alert">Orçamento cancelado — NF deve ser cancelada</span>
+              ? <span className="below-tag invoice-status" role="alert">Pendente de cancelamento</span>
               : blockEmissionDueToQuoteCancel
               ? <span className="below-tag invoice-status" role="alert">Orçamento cancelado — validação de NF bloqueada</span>
               : validated
@@ -1727,13 +1855,13 @@ function BillingPage({ sales, quotes, onRun, user, profile }) {
               {linkedExceptionalCancellation && !cancelled && <small className="table-sub warning-text" role="alert">Este orçamento teve um cancelamento excepcional. {validated ? 'A nota fiscal precisa ser cancelada.' : 'A validação da nota fiscal está bloqueada.'}</small>}
             </td>
             <td><div className="button-group invoice-row-actions">
-              <button className="secondary-button" onClick={() => openInvoice(sale)} disabled={validated || cancelled || blockEmissionDueToQuoteCancel}><FileText size={15} /> Validar NF</button>
-              {validated && !cancelled && <button className="secondary-button" onClick={() => openInvoice(sale, 'cancel')}><Ban size={14} /> Cancelar NF</button>}
+              <button className="primary-button invoice-validate-button" onClick={() => openInvoice(sale)} disabled={validated || cancelled || blockEmissionDueToQuoteCancel}><FileText size={15} /> Validar NF</button>
+              {validated && !cancelled && <button className="secondary-button invoice-cancel-button" onClick={() => openInvoice(sale, 'cancel')}><Ban size={14} /> Cancelar NF</button>}
               {cancelled && <span className="below-tag">Encerrada</span>}
             </div></td>
           </tr>;
         })}
-      </tbody></table>{!sales.length && <div className="empty-state"><ShoppingCart size={26} /><p>As vendas concluídas dos orçamentos aparecerão aqui.</p></div>}</div>
+      </tbody></table>{!filteredInvoiceRows.length && <div className="empty-state"><ShoppingCart size={26} /><p>{sales.length ? 'Nenhuma venda corresponde aos filtros.' : 'As vendas concluídas dos orçamentos aparecerão aqui.'}</p></div>}</div>
     </section>
     {invoiceSale && <Modal title={invoiceMode === 'cancel' ? 'Cancelar NF validada' : 'Validar NF'} onClose={closeInvoice} className="invoice-modal">
       <form className="modal-form" onSubmit={saveInvoice}>
