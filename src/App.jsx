@@ -16,14 +16,16 @@ import { parseErpStockFile, parseStockFile, planStockImport } from './stockImpor
 import { parseStockMovementReport } from './utils/stockReportParser.js';
 import { parseDreFile } from './dreImport.js';
 import { loadDreAttachment, removeDreAttachment, saveDreAttachment } from './dreAttachments.js';
+import { FinishedProductsCatalog, MaterialsCatalog } from './StockCatalogs.jsx';
 import {
   isInvoiceNumberProvided, isSaleInvoiceCancelled, isSaleInvoiceValidated, isValidInvoiceAccessKey,
 } from './invoiceAccessKey.js';
 
 const screens = [
   { id: 'painel', label: 'Painel de gestão', icon: LayoutDashboard },
-  { id: 'produtos', label: 'Produtos e custos', icon: Package },
-  { id: 'estoque', label: 'Controle de estoque', icon: Boxes },
+  { id: 'produtos', label: 'Estoque produtos acabados', icon: Package },
+  { id: 'cadastro-produto', label: 'Cadastro e composição de custo do produto acabado', navLabel: 'Cadastro e composição', permission: 'produtos', icon: ClipboardList },
+  { id: 'estoque', label: 'Estoque de materiais', icon: Boxes },
   { id: 'orcamentos', label: 'Orçamentos', icon: FileText },
   { id: 'vendas', label: 'Vendas realizadas', icon: ShoppingCart },
   { id: 'faturamento', label: 'Faturamento', icon: BadgeDollarSign },
@@ -349,6 +351,8 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [screen, setScreen] = useState('painel');
   const [products, setProducts] = useState([]);
+  const [materials, setMaterials] = useState([]);
+  const [materialMovements, setMaterialMovements] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [dreReports, setDreReports] = useState([]);
@@ -401,6 +405,7 @@ function App() {
     if (!user || !profile?.active) return undefined;
     const refs = {
       products: collection(db, 'products'), expenses: collection(db, 'expenses'),
+      materials: collection(db, 'materials'), materialMovements: collection(db, 'materialMovements'),
       quotes: collection(db, 'quotes'), sales: collection(db, 'sales'),
       stockMovements: collection(db, 'stockMovements'), profiles: collection(db, 'profiles'),
       stockReportMovements: collection(db, 'stockReportMovements'),
@@ -412,6 +417,8 @@ function App() {
     const canSee = (key) => profile.role === 'admin' || profile.permissions?.includes(key);
     const unsubscribers = [
       watch(refs.products, setProducts, ['produtos', 'estoque', 'orcamentos', 'vendas', 'painel'].some(canSee)),
+      watch(refs.materials, setMaterials, canSee('estoque') || canSee('produtos') || canSee('orcamentos') || canSee('painel')),
+      watch(refs.materialMovements, setMaterialMovements, canSee('estoque')),
       watch(refs.expenses, setExpenses, canSee('produtos') || canSee('estoque') || canSee('orcamentos') || canSee('painel')),
       watch(refs.quotes, setQuotes, canSee('orcamentos') || canSee('painel') || canSee('historico')),
       watch(refs.sales, setSales, canSee('vendas') || canSee('faturamento') || canSee('painel') || canSee('historico')),
@@ -499,9 +506,9 @@ function App() {
   }, [user?.uid, profile?.active, profile?.role, profile?.permissions]);
 
   const allowed = useMemo(() => profile?.role === 'admin' ? screens.map((item) => item.id) : profile?.active ? profile.permissions || [] : [], [profile]);
-  const visibleScreens = screens.filter((item) => allowed.includes(item.id));
+  const visibleScreens = screens.filter((item) => allowed.includes(item.permission || item.id));
   useEffect(() => {
-    if (visibleScreens.length && !allowed.includes(screen)) setScreen(visibleScreens[0].id);
+    if (visibleScreens.length && !visibleScreens.some((item) => item.id === screen)) setScreen(visibleScreens[0].id);
   }, [allowed, screen, visibleScreens]);
 
   async function logout() {
@@ -553,19 +560,25 @@ function App() {
   }
   const activeDreReportId = dreSettings.find((item) => item.id === 'active')?.reportId || '';
   const activeDreReport = dreReports.find((item) => item.id === activeDreReportId) || null;
-  const sharedProps = { products, expenses, quotes, sales, movements, stockReportMovements, stockReportProducts, profiles, auditLogs, profile, user, onRun: run, dreReports, activeDreReport, activeDreReportId, unreadMessages, onlineUserIds };
+  const sharedProps = {
+    products, materials, materialMovements, expenses, quotes, sales, movements, stockReportMovements,
+    stockReportProducts, profiles, auditLogs, profile, user, onRun: run, dreReports, activeDreReport,
+    activeDreReportId, unreadMessages, onlineUserIds,
+    productCost: (product) => productCost(product, products, expenses, activeDreReport, materials),
+  };
   return <div className="app-shell">
     <aside className="sidebar">
 
       <div className="nav-caption">MENU PRINCIPAL</div>
-      <nav>{visibleScreens.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${screen === id ? 'selected' : ''}`} onClick={() => setScreen(id)}><Icon size={18} /><span>{label}</span>{id === 'orcamentos' && quotes.filter((quote) => quote.status !== 'effective' && !quote.exceptionalCancelled).length > 0 && <span className="nav-count">{quotes.filter((quote) => quote.status !== 'effective' && !quote.exceptionalCancelled).length}</span>}{id === 'chat' && unreadMessages.length > 0 && <span className="chat-nav-unread-dot" role="img" aria-label="Mensagens não lidas" title="Mensagens não lidas" />}</button>)}</nav>
+      <nav>{visibleScreens.map(({ id, label, navLabel, icon: Icon }) => <button key={id} className={`nav-item ${id === 'cadastro-produto' ? 'composition-nav-item' : ''} ${screen === id ? 'selected' : ''}`} onClick={() => setScreen(id)}><Icon size={18} /><span>{navLabel || label}</span>{id === 'orcamentos' && quotes.filter((quote) => quote.status !== 'effective' && !quote.exceptionalCancelled).length > 0 && <span className="nav-count">{quotes.filter((quote) => quote.status !== 'effective' && !quote.exceptionalCancelled).length}</span>}{id === 'chat' && unreadMessages.length > 0 && <span className="chat-nav-unread-dot" role="img" aria-label="Mensagens não lidas" title="Mensagens não lidas" />}</button>)}</nav>
       <div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{(profile.name || user.email || 'U').charAt(0).toUpperCase()}</div><div className="user-details"><strong>{profile.name || user.email}</strong><small>{profile.role === 'admin' ? 'Administrador' : profile.role === 'analyst' ? 'Analista' : 'Usuário autorizado'}</small></div><button className="icon-button logout" title="Sair" onClick={logout}><LogOut size={17} /></button></div></div>
     </aside>
-    <main className="main-area"><header className="topbar"><div><p className="breadcrumb">Atrativa <span>/</span> {currentScreen?.label}</p><h1>{currentScreen?.label}</h1></div><div className="topbar-meta"><span className="live-dot" />{demoMode ? 'Demonstração local' : 'Dados sincronizados'}<ChevronDown size={15} /></div></header>
+    <main className="main-area"><header className={`topbar ${screen === 'cadastro-produto' ? 'composition-topbar' : ''}`}><div><p className="breadcrumb">Atrativa <span>/</span> {currentScreen?.label}</p><h1>{currentScreen?.label}</h1></div><div className="topbar-meta"><span className="live-dot" />{demoMode ? 'Demonstração local' : 'Dados sincronizados'}<ChevronDown size={15} /></div></header>
       {demoMode && <div className="demo-banner"><span>Modo demonstração · os dados ficam salvos somente neste navegador.</span><button className="text-button" onClick={() => { if (window.confirm('Restaurar os dados de exemplo? Isso substituirá os dados locais atuais.')) resetDemoData(); }}>Restaurar dados de exemplo</button></div>}
       {error && <div className="alert-error"><span>{error}</span><button onClick={() => setError('')} aria-label="Fechar"><X size={16} /></button></div>}
-      <div className="page-content">{screen === 'painel' && <Dashboard {...sharedProps} />}
-        {screen === 'produtos' && <ProductsPage {...sharedProps} />}
+      <div className="page-content"><FinishedProductsCatalog {...sharedProps} screen={screen} onScreenChange={setScreen} />
+        {screen === 'painel' && <Dashboard {...sharedProps} />}
+        {screen === 'produtos' && <ProductsPage {...sharedProps} hideProductCatalog />}
         {screen === 'estoque' && <StockPage {...sharedProps} />}
         {screen === 'orcamentos' && <QuotesPage {...sharedProps} />}
         {screen === 'vendas' && <SalesPage {...sharedProps} />}
@@ -579,12 +592,12 @@ function App() {
   </div>;
 }
 
-function Dashboard({ products, expenses, quotes, sales, activeDreReport }) {
+function Dashboard({ products, materials = [], expenses, quotes, sales, activeDreReport }) {
   const [belowCostOnly, setBelowCostOnly] = useState(false);
   const belowCostSales = sales.filter((sale) => Number(sale.unitPrice) < Number(sale.unitCost));
   const filteredSales = (belowCostOnly ? belowCostSales : sales)
     .slice().sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt));
-  const stockValue = products.reduce((sum, product) => sum + (Number(product.stock) || 0) * productCost(product, products, expenses, activeDreReport), 0);
+  const stockValue = products.reduce((sum, product) => sum + (Number(product.stock) || 0) * productCost(product, products, expenses, activeDreReport, materials), 0);
   const totalSold = sales.reduce((sum, sale) => sum + (Number(sale.total) || 0), 0);
   const effective = quotes.filter((quote) => quote.status === 'effective').length;
   const pending = quotes.filter((quote) => ['pending', 'approved'].includes(quote.status)).length;
@@ -958,7 +971,7 @@ function SalesTable({ sales, empty = 'Nenhum registro.' }) {
   </tbody></table></div>;
 }
 
-function ProductsPage({ products, expenses, onRun, activeDreReport, user, profile }) {
+function ProductsPage({ products, materials = [], expenses, onRun, activeDreReport, user, profile, hideProductCatalog = false }) {
   const [newProductDraft, setNewProductDraft] = useState(readProductDraft);
   const [modal, setModal] = useState(() => sessionStorage.getItem(productDraftStorageKey) !== null);
   const [expenseModal, setExpenseModal] = useState(false);
@@ -1031,12 +1044,14 @@ function ProductsPage({ products, expenses, onRun, activeDreReport, user, profil
     if (!window.confirm(`Excluir a despesa "${expense.name}"?`)) return;
     await onRun(() => deleteDoc(doc(db, 'expenses', expense.id)), undefined, { action: 'delete', entity: 'expense', entityId: expense.id, sourceScreen: 'produtos', summary: `Excluiu a despesa "${expense.name}".` });
   }
-  const updatedProducts = products.map((product) => ({ ...product, unitCost: productCost(product, products, expenses, activeDreReport) }));
-  return <><div className="action-row"><div><h2>Produtos cadastrados</h2><p className="muted">Composição do custo unitário e despesas rateadas.</p></div><div className="button-group"><button className="secondary-button" onClick={() => { setEditingExpense(null); setExpenseModal(true); }}><CircleDollarSign size={16} /> Despesas indiretas</button><button className="primary-button" onClick={openNewProductModal}><Plus size={17} /> Novo produto</button></div></div>
-    <div className="cost-note"><BadgeDollarSign size={19} /><p><strong>Como funciona o rateio:</strong> despesas manuais selecionadas e contas indiretas habilitadas do DRE são distribuídas entre os produtos habilitados, proporcionalmente ao custo direto mensal estimado (custo direto × volume mensal). O custo unitário inclui a parcela alocada. Contas diretas do DRE ficam visíveis para conferência e não são somadas automaticamente aos custos cadastrados por produto.</p></div>
+  const updatedProducts = products.map((product) => ({ ...product, unitCost: productCost(product, products, expenses, activeDreReport, materials) }));
+  return <>{hideProductCatalog
+    ? <div className="action-row"><div><h2>Custos operacionais e indiretos</h2><p className="muted">Despesas usadas no rateio dos custos dos produtos acabados.</p></div><button className="secondary-button" onClick={() => { setEditingExpense(null); setExpenseModal(true); }}><CircleDollarSign size={16} /> Despesas indiretas</button></div>
+    : <div className="action-row"><div><h2>Produtos cadastrados</h2><p className="muted">Composição do custo unitário e despesas rateadas.</p></div><div className="button-group"><button className="secondary-button" onClick={() => { setEditingExpense(null); setExpenseModal(true); }}><CircleDollarSign size={16} /> Despesas indiretas</button><button className="primary-button" onClick={openNewProductModal}><Plus size={17} /> Novo produto</button></div></div>}
+    {!hideProductCatalog && <><div className="cost-note"><BadgeDollarSign size={19} /><p><strong>Como funciona o rateio:</strong> despesas manuais selecionadas e contas indiretas habilitadas do DRE são distribuídas entre os produtos habilitados, proporcionalmente ao custo direto mensal estimado (custo direto × volume mensal). O custo unitário inclui a parcela alocada. Contas diretas do DRE ficam visíveis para conferência e não são somadas automaticamente aos custos cadastrados por produto.</p></div>
     <section className="panel table-panel"><div className="table-wrap"><table><thead><tr><th>Produto</th><th>Estoque</th><th>Composição direta</th><th>Rateio / un.</th><th>Custo unitário</th><th>Preço sugerido</th><th></th></tr></thead><tbody>
-      {updatedProducts.map((item) => { const share = Number(item.unitCost) - directCost(item); return <tr key={item.id}><td><strong>{item.name}</strong><small className="table-sub">{item.sku || 'Sem código'}</small></td><td>{item.stock} un.</td><td>{money(directCost(item))}</td><td>{item.rateioEnabled ? money(share) : '—'}</td><td><strong>{money(item.unitCost)}</strong></td><td><span className="price-pill">{money(Number(item.unitCost) * (1 + Number(item.margin || 0) / 100))}</span></td><td><div className="button-group"><button className="icon-button" title="Editar produto" aria-label={`Editar ${item.name}`} onClick={() => { setEditingProduct(item); setModal(true); }}><Pencil size={15} /></button><button className="text-button danger-text" onClick={() => removeProduct(item)}>Excluir</button></div></td></tr>; })}
-    </tbody></table>{!products.length && <div className="empty-state"><Package size={26} /><p>Cadastre seu primeiro produto para compor os custos.</p></div>}</div></section>
+      {updatedProducts.map((item) => { const share = Number(item.unitCost) - directCost(item, materials); return <tr key={item.id}><td><strong>{item.name}</strong><small className="table-sub">{item.sku || 'Sem código'}</small></td><td>{item.stock} un.</td><td>{money(directCost(item, materials))}</td><td>{item.rateioEnabled ? money(share) : '—'}</td><td><strong>{money(item.unitCost)}</strong></td><td><span className="price-pill">{money(Number(item.unitCost) * (1 + Number(item.margin || 0) / 100))}</span></td><td><div className="button-group"><button className="icon-button" title="Editar produto" aria-label={`Editar ${item.name}`} onClick={() => { setEditingProduct(item); setModal(true); }}><Pencil size={15} /></button><button className="text-button danger-text" onClick={() => removeProduct(item)}>Excluir</button></div></td></tr>; })}
+    </tbody></table>{!products.length && <div className="empty-state"><Package size={26} /><p>Cadastre seu primeiro produto para compor os custos.</p></div>}</div></section></>}
     <section className="panel expense-panel"><div className="panel-heading"><div><h2>Despesas indiretas</h2><p className="muted">Despesas manuais e valores indiretos do DRE selecionados para rateio.</p></div><strong className="expense-total">{money(allocatedExpenses)} <small>média mensal incluída no rateio</small></strong></div>
       {expenses.length ? <div className="expense-list">{expenses.map((expense) => <div className="expense-row" key={expense.id}><div><strong>{expense.name}</strong><small>{expense.includedInAllocation ? 'Rateio ativo' : 'Fora do rateio'}</small></div><strong>{money(expense.amount)}</strong><button className={`switch ${expense.includedInAllocation ? 'on' : ''}`} onClick={() => toggleExpense(expense)} aria-label="Alternar inclusão no rateio"><span /></button><button className="icon-button" title="Editar despesa" aria-label={`Editar ${expense.name}`} onClick={() => { setEditingExpense(expense); setExpenseModal(true); }}><Pencil size={14} /></button><button className="icon-button danger-text" title="Excluir despesa" aria-label={`Excluir ${expense.name}`} onClick={() => removeExpense(expense)}><X size={15} /></button></div>)}</div> : <p className="muted">Nenhuma despesa cadastrada.</p>}
     </section>
@@ -1045,7 +1060,7 @@ function ProductsPage({ products, expenses, onRun, activeDreReport, user, profil
         {dreAccounts.map((account) => <tr key={account.code}><td>{account.code}</td><td><strong>{account.name}</strong></td><td>{dreTypeLabel(account.type)}</td><td>{money(account.monthlyAverage)}</td><td>{account.type === 'indirect' && account.includedInAllocation ? <span className="regular-tag">Incluída</span> : '—'}</td></tr>)}
       </tbody></table></div> : <p className="muted dre-empty">{activeDreReport ? 'O relatório ativo não contém contas detalhadas.' : 'Nenhum DRE selecionado para consulta.'}</p>}
     </section>
-    {modal && <Modal title={editingProduct ? 'Editar produto e custos' : 'Cadastrar produto'} onClose={closeProductModal} closeOnBackdrop={Boolean(editingProduct)} hideCloseButton={!editingProduct}><form className="modal-form" onSubmit={saveProduct} onChange={!editingProduct ? persistNewProductDraft : undefined}>
+    {modal && !hideProductCatalog && <Modal title={editingProduct ? 'Editar produto e custos' : 'Cadastrar produto'} onClose={closeProductModal} closeOnBackdrop={Boolean(editingProduct)} hideCloseButton={!editingProduct}><form className="modal-form" onSubmit={saveProduct} onChange={!editingProduct ? persistNewProductDraft : undefined}>
       <Field label="Nome do produto"><input name="name" required defaultValue={editingProduct ? editingProduct.name || '' : newProductDraft.name} /></Field><div className="field-grid"><Field label="Código / SKU"><input name="sku" defaultValue={editingProduct ? editingProduct.sku || '' : newProductDraft.sku} /></Field>{!editingProduct && <Field label="Estoque inicial (un.)"><input name="stock" type="number" min="0" step="1" defaultValue={newProductDraft.stock} required /></Field>}</div>
       <Field label="Descrição"><input name="description" defaultValue={editingProduct ? editingProduct.description || '' : newProductDraft.description} /></Field><div className="form-section-label">Composição do custo unitário</div>
       <div className="field-grid two"><Field label="Matéria-prima / compra (R$)"><input name="purchaseCost" type="number" min="0" step="0.01" defaultValue={editingProduct ? editingProduct.purchaseCost ?? 0 : newProductDraft.purchaseCost} /></Field><Field label="Mão de obra (R$)"><input name="laborCost" type="number" min="0" step="0.01" defaultValue={editingProduct ? editingProduct.laborCost ?? 0 : newProductDraft.laborCost} /></Field><Field label="Embalagem (R$)"><input name="packagingCost" type="number" min="0" step="0.01" defaultValue={editingProduct ? editingProduct.packagingCost ?? 0 : newProductDraft.packagingCost} /></Field><Field label="Outros custos diretos (R$)"><input name="otherCost" type="number" min="0" step="0.01" defaultValue={editingProduct ? editingProduct.otherCost ?? 0 : newProductDraft.otherCost} /></Field></div>
@@ -1056,20 +1071,29 @@ function ProductsPage({ products, expenses, onRun, activeDreReport, user, profil
   </>;
 }
 
-function directCost(product) {
+function directCost(product, materials = []) {
+  if (product.composition) {
+    const materialCost = (product.composition.materials || []).reduce((sum, row) => {
+      const material = materials.find((item) => item.id === row.materialId);
+      return sum + (Number(row.quantity) || 0) * Number(material?.unitCost ?? row.unitCost ?? 0);
+    }, 0);
+    const otherCosts = (product.composition.costs || []).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+    return materialCost + otherCosts;
+  }
   return ['purchaseCost', 'laborCost', 'packagingCost', 'otherCost'].reduce((sum, key) => sum + (Number(product[key]) || 0), 0);
 }
 
-function productCost(product, products, expenses, dreReport) {
-  const baseCost = directCost(product);
-  if (!product.rateioEnabled || Number(product.monthlyVolume) <= 0) return baseCost;
+function productCost(product, products, expenses, dreReport, materials = []) {
+  const baseCost = directCost(product, materials);
+  if (product.status === 'inactive' || product.status === 'draft'
+    || !product.rateioEnabled || Number(product.monthlyVolume) <= 0) return baseCost;
   const manualExpenses = expenses.filter((item) => item.includedInAllocation).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
   const dreExpenses = (dreReport?.accounts || [])
     .filter((item) => item.type === 'indirect' && item.includedInAllocation)
     .reduce((sum, item) => sum + (Number(item.monthlyAverage) || 0), 0);
   const totalExpenses = manualExpenses + dreExpenses;
-  const totalWeight = products.filter((item) => item.rateioEnabled && Number(item.monthlyVolume) > 0)
-    .reduce((sum, item) => sum + directCost(item) * Number(item.monthlyVolume), 0);
+  const totalWeight = products.filter((item) => item.status !== 'inactive' && item.status !== 'draft' && item.rateioEnabled && Number(item.monthlyVolume) > 0)
+    .reduce((sum, item) => sum + directCost(item, materials) * Number(item.monthlyVolume), 0);
   return baseCost + (totalWeight > 0 ? totalExpenses * baseCost / totalWeight : 0);
 }
 
@@ -1077,7 +1101,7 @@ const STOCK_IMPORT_CHUNK_SIZE = 200;
 const STOCK_REPORT_PRODUCT_CHUNK_SIZE = 200;
 const STOCK_REPORT_MOVEMENT_CHUNK_SIZE = 400;
 
-function StockPage({ products, expenses, movements, stockReportMovements, stockReportProducts, onRun, user, profile, activeDreReport }) {
+function StockPage({ products, materials = [], materialMovements = [], expenses, movements, stockReportMovements, stockReportProducts, onRun, user, profile, activeDreReport }) {
   const [modal, setModal] = useState(false);
   const [manualProductModal, setManualProductModal] = useState(false);
   const [stockProductDetail, setStockProductDetail] = useState(null);
@@ -1103,6 +1127,7 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
   const [reportFile, setReportFile] = useState(null);
   const [reportData, setReportData] = useState(null);
   const [reportProductCounts, setReportProductCounts] = useState({ new: 0, updated: 0 });
+  const [reportMaterialCounts, setReportMaterialCounts] = useState({ new: 0, updated: 0 });
   const [reportError, setReportError] = useState('');
   const [reportStatus, setReportStatus] = useState('');
   const [reportProgress, setReportProgress] = useState('');
@@ -1143,6 +1168,7 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
     [products],
   );
   const productById = useMemo(() => new Map(products.map((item) => [item.id, item])), [products]);
+  const materialById = useMemo(() => new Map(materials.map((item) => [item.id, item])), [materials]);
   const allMovements = useMemo(() => [
     ...movements.map((item) => {
       const product = productById.get(item.productId);
@@ -1184,7 +1210,31 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
         sortValue: new Date(`${item.date}T00:00:00`).getTime(),
       };
     }),
-  ], [movements, stockReportMovements, productById, productIdByName, productIdBySku, reportProductByCode, productNameBySku]);
+    ...materialMovements.map((item) => {
+      const material = materialById.get(item.materialId);
+      const isEntry = item.type === 'in';
+      const isExit = item.type === 'out';
+      return {
+        id: `material-${item.id}`,
+        sourceType: item.type === 'create' ? 'Cadastro' : item.type === 'import' ? 'Importação' : 'Material',
+        materialMovement: true,
+        movementType: item.type,
+        date: dateFilterValue(item.createdAt),
+        sortValue: timeValue(item.createdAt),
+        code: material?.sku || '',
+        productName: item.materialName || material?.name || '',
+        origin: item.reason || '',
+        purpose: '',
+        document: '',
+        entryQuantity: isEntry ? Number(item.quantity) || 0 : 0,
+        entryValue: null,
+        exitQuantity: isExit ? Number(item.quantity) || 0 : 0,
+        exitValue: null,
+        balanceQuantity: item.type === 'import' ? Number(item.quantity) || 0 : null,
+        quantityUnit: material?.unit || '',
+      };
+    }),
+  ], [movements, stockReportMovements, materialMovements, productById, materialById, productIdByName, productIdBySku, reportProductByCode, productNameBySku]);
   const filteredMovements = useMemo(() => {
     const movementTerm = reportMovementFilter;
     const codeTerm = reportCodeFilter.trim().toLocaleLowerCase('pt-BR');
@@ -1221,17 +1271,17 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
           ? `${today.slice(0, 4)}-01-01`
           : summaryPeriod === 'custom' ? customPeriodStart : '';
   const summaryPeriodEnd = summaryPeriod === 'custom' ? customPeriodEnd : summaryPeriod === 'all' ? '' : today;
-  const stockSummaryMovements = allMovements.filter((item) => summaryPeriod === 'all'
+  const stockSummaryMovements = allMovements.filter((item) => !item.materialMovement && (summaryPeriod === 'all'
     || (Boolean(item.date)
       && (!summaryPeriodStart || item.date >= summaryPeriodStart)
-      && (!summaryPeriodEnd || item.date <= summaryPeriodEnd)));
+      && (!summaryPeriodEnd || item.date <= summaryPeriodEnd))));
   const entryValueTotal = stockSummaryMovements.reduce((sum, item) => sum + (Number(item.entryValue) || 0), 0);
   const entryQuantityTotal = stockSummaryMovements.reduce((sum, item) => sum + (Number(item.entryQuantity) || 0), 0);
   const exitValueTotal = stockSummaryMovements.reduce((sum, item) => sum + (Number(item.exitValue) || 0), 0);
   const exitQuantityTotal = stockSummaryMovements.reduce((sum, item) => sum + (Number(item.exitQuantity) || 0), 0);
   const currentStockQuantity = products.reduce((sum, item) => sum + (Number(item.stock) || 0), 0);
   const currentStockValue = products.reduce(
-    (sum, item) => sum + (Number(item.stock) || 0) * productCost(item, products, expenses, activeDreReport),
+    (sum, item) => sum + (Number(item.stock) || 0) * productCost(item, products, expenses, activeDreReport, materials),
     0,
   );
   const hasReportFilters = reportMovementFilter || reportCodeFilter || reportOriginFilter || reportProductFilter
@@ -1241,6 +1291,7 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
   );
   const stockAdjustmentProducts = products.slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'));
   function openMovementProductEditor(item) {
+    if (item.materialMovement) return;
     if (item.sourceType === 'Importação') {
       const reportProduct = reportProductByCode.get(item.code);
       if (reportProduct) {
@@ -1413,7 +1464,7 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
   }
   async function adjustStock(event) {
     event.preventDefault(); const data = new FormData(event.currentTarget);
-    const product = products.find((item) => item.id === data.get('productId'));
+    const product = eligibleProducts.find((item) => item.id === data.get('productId'));
     const quantity = asNumber(data.get('quantity')); const type = String(data.get('type'));
     const delta = type === 'in' ? quantity : -quantity;
     if (!product || !quantity) return;
@@ -1468,6 +1519,7 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
     setReportFile(file);
     setReportData(null);
     setReportProductCounts({ new: 0, updated: 0 });
+    setReportMaterialCounts({ new: 0, updated: 0 });
     setReportError('');
     setReportStatus('');
     setReportProgress('Lendo relatório…');
@@ -1479,6 +1531,9 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
       const existingCodes = new Set(existingProducts.map((item) => item.code));
       const updated = parsed.products.filter((item) => existingCodes.has(item.code)).length;
       setReportProductCounts({ new: parsed.products.length - updated, updated });
+      const existingMaterialCodes = new Set(materials.map((item) => String(item.sku || '').trim()));
+      const updatedMaterials = parsed.products.filter((item) => existingMaterialCodes.has(item.code)).length;
+      setReportMaterialCounts({ new: parsed.products.length - updatedMaterials, updated: updatedMaterials });
       setReportData(parsed);
     } catch (issue) {
       setReportError(issue.message || 'Não foi possível ler o relatório selecionado.');
@@ -1493,6 +1548,7 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
     setReportFile(null);
     setReportData(null);
     setReportProductCounts({ new: 0, updated: 0 });
+    setReportMaterialCounts({ new: 0, updated: 0 });
     setReportError('');
     setReportStatus('');
     setReportProgress('');
@@ -1519,7 +1575,7 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
         setReportProgress(`Gravando lote ${index + 1} de ${batchCount} (${productsBatch.length} produtos, ${movementsBatch.length} movimentações)…`);
         let batchError = '';
         const succeeded = await onRun(
-          () => importStockReportBatch(productsBatch, movementsBatch),
+          () => importStockReportBatch(productsBatch, movementsBatch, user.uid, profile?.name || user.email),
           (message) => { batchError = message; },
         );
         if (!succeeded) {
@@ -1528,7 +1584,9 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
         }
         completedBatches += 1;
       }
-      setReportStatus(`Importação concluída: ${reportData.products.length} produtos (${reportProductCounts.new} novos, ${reportProductCounts.updated} atualizados) e ${reportData.movements.length} movimentações únicas gravados.`);
+      const productLabel = reportData.products.length === 1 ? 'produto' : 'produtos';
+      const movementLabel = reportData.movements.length === 1 ? 'movimentação única' : 'movimentações únicas';
+      setReportStatus(`Importação concluída: ${reportData.products.length} ${productLabel} (${reportProductCounts.new} novos, ${reportProductCounts.updated} atualizados); catálogo de materiais (novos: ${reportMaterialCounts.new}, atualizados: ${reportMaterialCounts.updated}); ${reportData.movements.length} ${movementLabel}.`);
     } finally {
       setReportProgress('');
       setReportBusy(false);
@@ -1585,9 +1643,52 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
     setImportBusy(false);
     if (allSaved) closeImportModal(true);
   }
-  return <><div className="action-row"><div><h2>Posição do estoque</h2><p className="muted">Saldos atualizados a cada entrada, saída ou venda.</p></div><div className="button-group stock-action-buttons"><button className="secondary-button" onClick={downloadImportTemplate}><Download size={16} /> Baixar modelo CSV</button><button className="secondary-button" onClick={() => reportFileInput.current?.click()}><Upload size={16} /> Importar movimentação Êxitho (XLS)</button><button className="secondary-button" onClick={() => setModal(true)}><ArrowDownToLine size={16} /> Movimentar estoque</button><button className="primary-button" onClick={() => setManualProductModal(true)}><Plus size={17} /> Adicionar manualmente</button></div><input ref={reportFileInput} type="file" accept=".xls,.xlsx" hidden onChange={selectStockReport} /></div>
+  const renderMovementHistory = ({ onExportMaterials, onCreateMaterial }) => <section className="catalog-movement-history">
+    <div className="panel-heading catalog-movement-heading">
+      <div><h2>Histórico de movimentações</h2><p className="muted">{filteredMovements.length} de {allMovements.length} movimentações · Registros manuais não possuem valor financeiro salvo.</p></div>
+      <div className="catalog-movement-actions">
+        <button className="secondary-button" onClick={downloadImportTemplate}><Download size={15} /> Baixar modelo CSV</button>
+        <button className="secondary-button" onClick={() => reportFileInput.current?.click()}><Upload size={15} /> Importar movimentação Êxitho (XLS)</button>
+        <button className="secondary-button" onClick={onExportMaterials}><Download size={15} /> Exportar estoque</button>
+        <button className="primary-button" onClick={onCreateMaterial}><Plus size={16} /> Novo material</button>
+        {hasReportFilters && <button className="secondary-button" onClick={() => { setReportMovementFilter(''); setMovementTypeFilter(''); setReportCodeFilter(''); setReportOriginFilter(''); setReportProductFilter(''); setReportDateFrom(''); setReportDateTo(''); setMovementValueFrom(''); setMovementValueTo(''); }}>Limpar filtros</button>}
+      </div>
+    </div>
+    <div className="stock-report-filter-panel">
+      <div className="stock-report-filters">
+        <Field label="Tipo"><select value={movementTypeFilter} onChange={(event) => setMovementTypeFilter(event.currentTarget.value)}><option value="">Todos</option><option value="Manual">Manual</option><option value="Material">Material</option><option value="Cadastro">Cadastro</option><option value="Importação">Importação</option></select></Field>
+        <Field label="Movimento"><select value={reportMovementFilter} onChange={(event) => setReportMovementFilter(event.currentTarget.value)}><option value="">Todos</option><option value="in">Entrada</option><option value="out">Saída</option><option value="create">Cadastro</option><option value="import">Saldo importado</option></select></Field>
+        <Field label="Código"><input value={reportCodeFilter} onChange={(event) => setReportCodeFilter(event.currentTarget.value)} placeholder="Buscar código" /></Field>
+        <Field label="Origem / finalidade"><input value={reportOriginFilter} onChange={(event) => setReportOriginFilter(event.currentTarget.value)} placeholder="Buscar origem ou finalidade" /></Field>
+        <Field label="Produto"><input value={reportProductFilter} onChange={(event) => setReportProductFilter(event.currentTarget.value)} placeholder="Buscar descrição" /></Field>
+        <Field label="Data de"><input type="date" value={reportDateFrom} max={reportDateTo || undefined} onChange={(event) => setReportDateFrom(event.currentTarget.value)} /></Field>
+        <Field label="Data até"><input type="date" value={reportDateTo} min={reportDateFrom || undefined} onChange={(event) => setReportDateTo(event.currentTarget.value)} /></Field>
+        <Field label="Valor de (R$)"><input type="number" min="0" max={movementValueTo || undefined} step="0.01" value={movementValueFrom} onChange={(event) => setMovementValueFrom(event.currentTarget.value)} /></Field>
+        <Field label="Valor até (R$)"><input type="number" min={movementValueFrom || 0} step="0.01" value={movementValueTo} onChange={(event) => setMovementValueTo(event.currentTarget.value)} /></Field>
+      </div>
+    </div>
+    <div className="table-wrap stock-movements-wrap"><table className="stock-movement-table"><thead><tr><th>Tipo</th><th>Movimento</th><th>Data</th><th>Código</th><th>Produto</th><th>Origem / finalidade</th><th>Entrada · qtde / R$</th><th>Saída · qtde / R$</th><th>Saldo</th><th>Ações</th></tr></thead><tbody>
+      {orderedMovements.map((item) => {
+        const hasEntry = Number(item.entryQuantity) > 0;
+        const hasExit = Number(item.exitQuantity) > 0;
+        return <tr key={item.id}>
+          <td data-label="Tipo">{item.sourceType}</td>
+          <td data-label="Movimento"><div className="stock-report-movement-types">{hasEntry && <span className="movement-type positive"><ArrowDownToLine size={14} /> Entrada</span>}{hasExit && <span className="movement-type negative"><ArrowUpFromLine size={14} /> Saída</span>}{item.movementType === 'create' && 'Cadastro'}{item.movementType === 'import' && 'Saldo importado'}{!hasEntry && !hasExit && !['create', 'import'].includes(item.movementType) && '—'}</div></td>
+          <td data-label="Data">{item.date ? dateOnlyLabel(item.date) : '—'}</td>
+          <td data-label="Código">{item.code || '—'}</td>
+          <td data-label="Produto"><strong>{item.productName || '—'}</strong></td>
+          <td data-label="Origem / finalidade">{item.origin || '—'}{item.purpose ? <small className="table-sub">{item.purpose}</small> : null}{item.document ? <small className="table-sub">Doc. {item.document}</small> : null}</td>
+          <td data-label="Entrada">{hasEntry ? <><span>{stockQuantityLabel(item.entryQuantity)} {item.quantityUnit || 'un.'}</span><small className="table-sub">{item.entryValue == null ? 'Valor não informado' : money(item.entryValue)}</small></> : '—'}</td>
+          <td data-label="Saída">{hasExit ? <><span>{stockQuantityLabel(item.exitQuantity)} {item.quantityUnit || 'un.'}</span><small className="table-sub">{item.exitValue == null ? 'Valor não informado' : money(item.exitValue)}</small></> : '—'}</td>
+          <td data-label="Saldo">{item.balanceQuantity == null ? '—' : `${stockQuantityLabel(item.balanceQuantity)} ${item.quantityUnit || 'un.'}`}</td>
+          <td data-label="Ações" className="stock-movement-action-cell">{item.materialMovement ? '—' : <button type="button" className="icon-button" title="Editar produto" aria-label={`Editar produto da movimentação ${item.productName || ''}`} onClick={() => openMovementProductEditor(item)}><Pencil size={14} /></button>}</td>
+        </tr>;
+      })}
+    </tbody></table>{!filteredMovements.length && <div className="empty-state"><Boxes size={25} /><p>{allMovements.length ? 'Nenhuma movimentação corresponde aos filtros.' : 'As movimentações aparecerão aqui.'}</p></div>}</div>
+  </section>;
+  return <><input ref={reportFileInput} type="file" accept=".xls,.xlsx" hidden onChange={selectStockReport} />
     <section className="panel stock-summary-panel">
-      <div className="stock-summary-heading"><div><h2>Resumo do estoque</h2><p className="muted">Entradas e saídas do período; quantidade e valor refletem o saldo atual. Valores financeiros manuais não são registrados.</p></div>
+      <div className="stock-summary-heading"><div><h2>Resumo do estoque</h2><p className="muted">Indicadores do estoque de produtos acabados. Movimentações de materiais aparecem no histórico abaixo; valores financeiros manuais não são registrados.</p></div>
         <Field label="Período dos indicadores" className="stock-period-field"><select value={summaryPeriod} onChange={(event) => setSummaryPeriod(event.currentTarget.value)}><option value="today">Hoje</option><option value="7days">Últimos 7 dias</option><option value="month">Este mês</option><option value="year">Este ano</option><option value="all">Todo o período</option><option value="custom">Período específico</option></select></Field>
       </div>
       {summaryPeriod === 'custom' && <div className="stock-custom-period"><Field label="De"><input type="date" value={customPeriodStart} max={customPeriodEnd || undefined} onChange={(event) => setCustomPeriodStart(event.currentTarget.value)} /></Field><Field label="Até"><input type="date" value={customPeriodEnd} min={customPeriodStart || undefined} onChange={(event) => setCustomPeriodEnd(event.currentTarget.value)} /></Field></div>}
@@ -1598,40 +1699,16 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
         <article className="metric-card"><div className="metric-icon violet"><CircleDollarSign size={19} /></div><p>Valor total em estoque</p><strong>{money(currentStockValue)}</strong><small>Calculado pelo custo dos produtos</small></article>
       </div>
     </section>
-    <div className="stock-cards">{visibleStockProducts.map((product) => <article className="stock-card" key={product.id}><div className="stock-card-top"><div className="metric-icon blue"><Package size={18} /></div><div className="stock-card-actions"><span className={Number(product.stock) > 0 ? 'stock-status' : 'stock-status zero'}>{Number(product.stock) > 0 ? 'Disponível' : 'Sem saldo'}</span><button type="button" className="icon-button" title="Editar produto" aria-label={`Editar ${product.name}`} onClick={() => setStockProductDetail(product)}><Pencil size={15} /></button><button type="button" className="icon-button danger-text" title={Number(product.stock) > 0 ? 'Zere o estoque antes de excluir' : 'Excluir produto'} aria-label={`Excluir ${product.name}`} onClick={() => removeStockProduct(product)}><Trash2 size={15} /></button></div></div><h3>{product.name}</h3><div className="stock-quantity"><strong>{product.stock || 0}</strong><span>unidades</span></div><div className="stock-foot"><span>Custo em estoque</span><strong>{money(Number(product.stock || 0) * productCost(product, products, expenses, activeDreReport))}</strong></div></article>)}</div>
-    <section className="panel table-panel"><div className="panel-heading"><div><h2>Movimentações de estoque</h2><p className="muted">{filteredMovements.length} de {allMovements.length} movimentações · Registros manuais não possuem valor financeiro salvo.</p></div>{hasReportFilters && <button className="secondary-button" onClick={() => { setReportMovementFilter(''); setMovementTypeFilter(''); setReportCodeFilter(''); setReportOriginFilter(''); setReportProductFilter(''); setReportDateFrom(''); setReportDateTo(''); setMovementValueFrom(''); setMovementValueTo(''); }}>Limpar filtros</button>}</div>
-      <div className="stock-report-filter-panel">
-        <div className="stock-report-filters">
-          <Field label="Tipo"><select value={movementTypeFilter} onChange={(event) => setMovementTypeFilter(event.currentTarget.value)}><option value="">Todos</option><option value="Manual">Manual</option><option value="Importação">Importação</option></select></Field>
-          <Field label="Movimento"><select value={reportMovementFilter} onChange={(event) => setReportMovementFilter(event.currentTarget.value)}><option value="">Todos</option><option value="in">Entrada</option><option value="out">Saída</option></select></Field>
-          <Field label="Código"><input value={reportCodeFilter} onChange={(event) => setReportCodeFilter(event.currentTarget.value)} placeholder="Buscar código" /></Field>
-          <Field label="Origem / finalidade"><input value={reportOriginFilter} onChange={(event) => setReportOriginFilter(event.currentTarget.value)} placeholder="Buscar origem ou finalidade" /></Field>
-          <Field label="Produto"><input value={reportProductFilter} onChange={(event) => setReportProductFilter(event.currentTarget.value)} placeholder="Buscar descrição" /></Field>
-          <Field label="Data de"><input type="date" value={reportDateFrom} max={reportDateTo || undefined} onChange={(event) => setReportDateFrom(event.currentTarget.value)} /></Field>
-          <Field label="Data até"><input type="date" value={reportDateTo} min={reportDateFrom || undefined} onChange={(event) => setReportDateTo(event.currentTarget.value)} /></Field>
-          <Field label="Valor de (R$)"><input type="number" min="0" max={movementValueTo || undefined} step="0.01" value={movementValueFrom} onChange={(event) => setMovementValueFrom(event.currentTarget.value)} /></Field>
-          <Field label="Valor até (R$)"><input type="number" min={movementValueFrom || 0} step="0.01" value={movementValueTo} onChange={(event) => setMovementValueTo(event.currentTarget.value)} /></Field>
-        </div>
-      </div>
-      <div className="table-wrap stock-movements-wrap"><table className="stock-movement-table"><thead><tr><th>Tipo</th><th>Movimento</th><th>Data</th><th>Código</th><th>Produto</th><th>Origem / finalidade</th><th>Entrada · qtde / R$</th><th>Saída · qtde / R$</th><th>Saldo</th><th>Ações</th></tr></thead><tbody>
-        {orderedMovements.map((item) => {
-          const hasEntry = Number(item.entryQuantity) > 0;
-          const hasExit = Number(item.exitQuantity) > 0;
-          return <tr key={item.id}>
-            <td data-label="Tipo">{item.sourceType}</td>
-            <td data-label="Movimento"><div className="stock-report-movement-types">{hasEntry && <span className="movement-type positive"><ArrowDownToLine size={14} /> Entrada</span>}{hasExit && <span className="movement-type negative"><ArrowUpFromLine size={14} /> Saída</span>}{!hasEntry && !hasExit && '—'}</div></td>
-            <td data-label="Data">{item.date ? dateOnlyLabel(item.date) : '—'}</td>
-            <td data-label="Código">{item.code || '—'}</td>
-            <td data-label="Produto"><strong>{item.productName || '—'}</strong></td>
-            <td data-label="Origem / finalidade">{item.origin || '—'}{item.purpose ? <small className="table-sub">{item.purpose}</small> : null}{item.document ? <small className="table-sub">Doc. {item.document}</small> : null}</td>
-            <td data-label="Entrada">{hasEntry ? <><span>{stockQuantityLabel(item.entryQuantity)} un.</span><small className="table-sub">{item.entryValue == null ? 'Valor não informado' : money(item.entryValue)}</small></> : '—'}</td>
-            <td data-label="Saída">{hasExit ? <><span>{stockQuantityLabel(item.exitQuantity)} un.</span><small className="table-sub">{item.exitValue == null ? 'Valor não informado' : money(item.exitValue)}</small></> : '—'}</td>
-            <td data-label="Saldo">{item.balanceQuantity == null ? '—' : `${stockQuantityLabel(item.balanceQuantity)} un.`}</td>
-            <td data-label="Ações" className="stock-movement-action-cell"><button type="button" className="icon-button" title="Editar produto" aria-label={`Editar produto da movimentação ${item.productName || ''}`} onClick={() => openMovementProductEditor(item)}><Pencil size={14} /></button></td>
-          </tr>;
-        })}
-      </tbody></table>{!filteredMovements.length && <div className="empty-state"><Boxes size={25} /><p>{allMovements.length ? 'Nenhuma movimentação corresponde aos filtros.' : 'As movimentações aparecerão aqui.'}</p></div>}</div>
-    </section>
+    <MaterialsCatalog
+      materials={materials}
+      materialMovements={materialMovements}
+      products={products}
+      onRun={onRun}
+      user={user}
+      profile={profile}
+      renderMovementHistory={renderMovementHistory}
+    />
+    <div className="stock-cards">{visibleStockProducts.map((product) => <article className="stock-card" key={product.id}><div className="stock-card-top"><div className="metric-icon blue"><Package size={18} /></div><div className="stock-card-actions"><span className={Number(product.stock) > 0 ? 'stock-status' : 'stock-status zero'}>{Number(product.stock) > 0 ? 'Disponível' : 'Sem saldo'}</span><button type="button" className="icon-button" title="Editar produto" aria-label={`Editar ${product.name}`} onClick={() => setStockProductDetail(product)}><Pencil size={15} /></button><button type="button" className="icon-button danger-text" title={Number(product.stock) > 0 ? 'Zere o estoque antes de excluir' : 'Excluir produto'} aria-label={`Excluir ${product.name}`} onClick={() => removeStockProduct(product)}><Trash2 size={15} /></button></div></div><h3>{product.name}</h3><div className="stock-quantity"><strong>{product.stock || 0}</strong><span>unidades</span></div><div className="stock-foot"><span>Custo em estoque</span><strong>{money(Number(product.stock || 0) * productCost(product, products, expenses, activeDreReport, materials))}</strong></div></article>)}</div>
     {importModal && <Modal title={importSource === 'erp' ? 'Importar relatório do ERP' : 'Importar arquivo para o estoque'} onClose={closeImportModal} closeDisabled={importBusy} className="stock-import-modal"><div className="modal-form">
       {importFile && <p className="muted">Arquivo: <strong>{importFile.name}</strong></p>}
       <div className="quote-info"><Upload size={17} /><span>{importSource === 'erp' ? 'Relatório ERP: o código vem da coluna A, o produto da B e a quantidade da coluna Quant. Est. (U:W). O total das colunas X:Z é somado; linhas com total menor ou igual a zero são ignoradas.' : 'As quantidades serão somadas ao saldo atual. Os produtos precisam estar cadastrados e serão localizados pelo SKU ou, sem SKU, pelo nome exato. Planilhas usam a primeira aba; arquivos limitados a 10 MB e processados em lotes.'}</span></div>
@@ -1651,12 +1728,12 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
     </div></Modal>}
     {reportModal && <Modal title="Importar movimentação Êxitho (XLS)" onClose={closeStockReportModal} closeDisabled={reportBusy} className="stock-import-modal"><div className="modal-form">
       {reportFile && <p className="muted">Arquivo: <strong>{reportFile.name}</strong></p>}
-      <div className="quote-info"><Upload size={17} /><span>O relatório será salvo como histórico de estoque, sem alterar o saldo operacional nem os custos dos produtos cadastrados. Reimportações atualizam o produto pelo código e evitam repetir movimentações.</span></div>
+      <div className="quote-info"><Upload size={17} /><span>O relatório será salvo no histórico e criará/atualizará materiais pelo código do ERP, usando o saldo final e o último custo unitário disponível. Novos materiais usam categoria Matéria-prima e unidade un; materiais já cadastrados mantêm categoria, unidade, estoque mínimo e fornecedor. O estoque dos produtos acabados não será alterado.</span></div>
       {reportProgress && <p className="muted" role="status">{reportProgress}</p>}
       {reportError && <div className="stock-import-errors" role="alert"><strong>Não foi possível concluir a importação.</strong><p>{reportError}</p></div>}
       {reportStatus && <p className="success-text" role="status">{reportStatus}</p>}
       {reportData && <>
-        <p className="muted">{reportData.products.length} produtos identificados · {reportProductCounts.new} novos · {reportProductCounts.updated} serão atualizados · {reportData.movementRowsRead} movimentações lidas ({reportData.movements.length} únicas){reportData.duplicateMovementCount ? ` · ${reportData.duplicateMovementCount} duplicadas no arquivo` : ''}</p>
+        <p className="muted">Produtos identificados: {reportData.products.length} (novos: {reportProductCounts.new}; atualizações: {reportProductCounts.updated}) · Materiais: criar {reportMaterialCounts.new}, atualizar {reportMaterialCounts.updated} · Movimentações lidas: {reportData.movementRowsRead} ({reportData.movements.length} únicas){reportData.duplicateMovementCount ? ` · ${reportData.duplicateMovementCount} duplicadas no arquivo` : ''}</p>
         <div className="table-wrap stock-import-preview"><table><thead><tr><th>Código</th><th>Descrição</th><th>Saldo final</th><th>Última entrada</th><th>Último custo unitário</th></tr></thead><tbody>
           {reportData.products.slice(0, 10).map((product) => <tr key={product.code}><td>{product.code}</td><td><strong>{product.description || '—'}</strong></td><td>{new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 4 }).format(product.finalBalance)}</td><td>{dateOnlyLabel(product.lastEntryDate)}</td><td>{product.lastUnitCost == null ? '—' : money(product.lastUnitCost)}</td></tr>)}
           {reportData.products.length > 10 && <tr><td colSpan="5">Mais {reportData.products.length - 10} produtos identificados; todos serão importados.</td></tr>}
@@ -1687,8 +1764,8 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
         <label className="check-label"><input name="rateioEnabled" type="checkbox" defaultChecked={Boolean(stockProductDetail.rateioEnabled)} /> Incluir despesas rateadas no custo</label>
         <div className="field-grid stock-product-readonly">
           <Field label="Estoque atual (un.)"><input value={stockQuantityLabel(stockProductDetail.stock)} readOnly /></Field>
-          <Field label="Custo unitário atual"><input value={money(productCost(stockProductDetail, products, expenses, activeDreReport))} readOnly /></Field>
-          <Field label="Preço sugerido atual"><input value={money(productCost(stockProductDetail, products, expenses, activeDreReport) * (1 + Number(stockProductDetail.margin || 0) / 100))} readOnly /></Field>
+          <Field label="Custo unitário atual"><input value={money(productCost(stockProductDetail, products, expenses, activeDreReport, materials))} readOnly /></Field>
+          <Field label="Preço sugerido atual"><input value={money(productCost(stockProductDetail, products, expenses, activeDreReport, materials) * (1 + Number(stockProductDetail.margin || 0) / 100))} readOnly /></Field>
           <Field label="Cadastrado em"><input value={dateOnlyLabel(dateFilterValue(stockProductDetail.createdAt))} readOnly /></Field>
         </div>
         <p className="muted stock-detail-note">O saldo é atualizado por movimentações de estoque; altere-o pelo botão Movimentar estoque.</p>
@@ -1752,7 +1829,7 @@ function StockPage({ products, expenses, movements, stockReportMovements, stockR
   </>;
 }
 
-function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile, activeDreReport }) {
+function QuotesPage({ products, materials = [], expenses, quotes, profiles, onRun, user, profile, activeDreReport }) {
   const [modal, setModal] = useState(false);
   const [revisionQuote, setRevisionQuote] = useState(null);
   const [previewQuote, setPreviewQuote] = useState(null);
@@ -1812,8 +1889,8 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
       if (field === 'productId' || field === 'margin') {
         const productId = field === 'productId' ? value : current.productId;
         const margin = field === 'margin' ? asNumber(value) : asNumber(current.margin);
-        const product = products.find((item) => item.id === productId);
-        const unitCost = product ? productCost(product, products, expenses, activeDreReport) : 0;
+        const product = eligibleProducts.find((item) => item.id === productId);
+        const unitCost = product ? productCost(product, products, expenses, activeDreReport, materials) : 0;
         return {
           ...current,
           [field]: value,
@@ -1834,7 +1911,7 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
     const margin = asNumber(data.get('margin'));
     const discountPercent = asNumber(data.get('discountPercent'));
     const validityDays = asNumber(data.get('validityDays'));
-    const unitCost = productCost(product, products, expenses, activeDreReport);
+    const unitCost = productCost(product, products, expenses, activeDreReport, materials);
     const suggestedPrice = unitCost * (1 + margin / 100);
     const customPrice = String(data.get('unitPrice') || '').trim();
     const listUnitPrice = roundMoney(customPrice === '' ? suggestedPrice : asNumber(customPrice));
@@ -2106,9 +2183,10 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
                 : quote.status === 'pending' ? 'pending' : 'open';
     return customerMatches && dateMatches && (!statusFilter || quoteStatus === statusFilter);
   });
-  const draftProduct = products.find((item) => item.id === quoteDraft.productId);
+  const eligibleProducts = products.filter((item) => item.status !== 'inactive' && item.status !== 'draft');
+  const draftProduct = eligibleProducts.find((item) => item.id === quoteDraft.productId);
   const suggestedUnitPrice = draftProduct
-    ? roundMoney(productCost(draftProduct, products, expenses, activeDreReport) * (1 + asNumber(quoteDraft.margin) / 100))
+    ? roundMoney(productCost(draftProduct, products, expenses, activeDreReport, materials) * (1 + asNumber(quoteDraft.margin) / 100))
     : 0;
   return <>
     <div className="action-row"><div><h2>Simulação e acompanhamento</h2><p className="muted">Crie, aprove e registre a venda de orçamentos dentro do prazo de validade.</p></div><button className="primary-button" onClick={() => openQuoteForm()}><Plus size={17} /> Novo orçamento</button></div>
@@ -2228,7 +2306,7 @@ function QuotesPage({ products, expenses, quotes, profiles, onRun, user, profile
       {revisionQuote && <div className="quote-info"><RotateCcw size={17} /><span>Será criada uma nova versão pendente. O orçamento recusado continuará preservado no histórico.</span></div>}
       <Field label="Cliente"><input name="customer" value={quoteDraft.customer} onChange={(event) => updateQuoteDraft('customer', event.currentTarget.value)} required placeholder="Nome do cliente" /></Field>
       <Field label="E-mail do cliente (opcional)"><input name="customerEmail" type="email" value={quoteDraft.customerEmail} onChange={(event) => updateQuoteDraft('customerEmail', event.currentTarget.value)} placeholder="cliente@empresa.com" /></Field>
-      <Field label="Produto"><select name="productId" required value={quoteDraft.productId} onChange={(event) => updateQuoteDraft('productId', event.currentTarget.value)}><option value="" disabled>Selecione um produto</option>{products.map((item) => <option value={item.id} key={item.id}>{item.name} · custo {money(productCost(item, products, expenses, activeDreReport))} · estoque {item.stock}</option>)}</select></Field>
+      <Field label="Produto"><select name="productId" required value={quoteDraft.productId} onChange={(event) => updateQuoteDraft('productId', event.currentTarget.value)}><option value="" disabled>Selecione um produto</option>{eligibleProducts.map((item) => <option value={item.id} key={item.id}>{item.name} · custo {money(productCost(item, products, expenses, activeDreReport, materials))} · estoque {item.stock}</option>)}</select></Field>
       <div className="field-grid"><Field label="Quantidade"><input name="quantity" type="number" min="1" step="1" required value={quoteDraft.quantity} onChange={(event) => updateQuoteDraft('quantity', event.currentTarget.value)} /></Field><Field label="Margem desejada (%)"><input name="margin" type="number" min="0" step="0.1" value={quoteDraft.margin} onChange={(event) => updateQuoteDraft('margin', event.currentTarget.value)} /></Field></div>
       <Field label="Preço unitário antes do desconto (R$)"><input name="unitPrice" type="number" min="0" step="0.01" required value={quoteDraft.unitPrice} onChange={(event) => updateQuoteDraft('unitPrice', event.currentTarget.value)} /></Field>
       <p className="muted">Preço sugerido (custo + margem): <strong>{money(suggestedUnitPrice)}</strong> <button type="button" className="text-button" onClick={() => updateQuoteDraft('unitPrice', String(suggestedUnitPrice))}>Usar preço sugerido</button></p>
