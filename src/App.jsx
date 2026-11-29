@@ -1073,11 +1073,13 @@ function ProductsPage({ products, materials = [], expenses, onRun, activeDreRepo
 
 function directCost(product, materials = []) {
   if (product.composition) {
-    const materialCost = (product.composition.materials || []).reduce((sum, row) => {
-      const material = materials.find((item) => item.id === row.materialId);
-      return sum + (Number(row.quantity) || 0) * Number(material?.unitCost ?? row.unitCost ?? 0);
+    const compositionMaterials = Array.isArray(product.composition.materials) ? product.composition.materials : [];
+    const compositionCosts = Array.isArray(product.composition.costs) ? product.composition.costs : [];
+    const materialCost = compositionMaterials.reduce((sum, row) => {
+      const material = materials.find((item) => item.id === row?.materialId);
+      return sum + (Number(row?.quantity) || 0) * Number(material?.unitCost ?? row?.unitCost ?? 0);
     }, 0);
-    const otherCosts = (product.composition.costs || []).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+    const otherCosts = compositionCosts.reduce((sum, item) => sum + (Number(item?.amount) || 0), 0);
     return materialCost + otherCosts;
   }
   return ['purchaseCost', 'laborCost', 'packagingCost', 'otherCost'].reduce((sum, key) => sum + (Number(product[key]) || 0), 0);

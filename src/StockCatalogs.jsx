@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { addDoc, adjustMaterialStock, collection, deleteMaterial, doc, serverTimestamp, updateDoc, writeBatch } from './data.js';
 import { db } from './supabase.js';
-import { BadgeDollarSign, Download, History, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { BadgeDollarSign, Download, History, Package, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 
 const money = (value) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(value) || 0);
 const quantityLabel = (value) => new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 4 }).format(Number(value) || 0);
@@ -25,24 +25,14 @@ function CatalogModal({ title, onClose, children }) {
 }
 
 export function MaterialsCatalog({ materials, materialMovements, products, onRun, user, profile, renderMovementHistory }) {
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState('');
-  const [status, setStatus] = useState('');
   const [editing, setEditing] = useState(null);
   const [movement, setMovement] = useState(null);
   const [historyMaterial, setHistoryMaterial] = useState(null);
-  const filtered = useMemo(() => materials.filter((material) => {
-    const query = search.trim().toLocaleLowerCase('pt-BR');
-    const state = stockState(material);
-    return (!query || `${material.name} ${material.sku || ''}`.toLocaleLowerCase('pt-BR').includes(query))
-      && (!category || material.category === category)
-      && (!status || state.className === status);
-  }), [materials, search, category, status]);
 
   function exportMaterials() {
     const rows = [
       ['Nome', 'Código', 'Categoria', 'Saldo atual', 'Estoque mínimo', 'Unidade', 'Fornecedor', 'Custo unitário', 'Status'],
-      ...filtered.map((item) => [item.name, item.sku || '', typeLabel(item.category), item.stock, item.minimumStock, item.unit, item.supplier || '', currencyExport(item.unitCost), stockState(item).label]),
+      ...materials.map((item) => [item.name, item.sku || '', typeLabel(item.category), item.stock, item.minimumStock, item.unit, item.supplier || '', currencyExport(item.unitCost), stockState(item).label]),
     ];
     const csv = `\uFEFF${rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n')}`;
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -124,17 +114,12 @@ export function MaterialsCatalog({ materials, materialMovements, products, onRun
 
   return <>
     <section className="panel catalog-panel">
-      <header className="catalog-heading">
-        <div><h2>Estoque de materiais</h2><p className="muted">Cadastre insumos de produção, embalagens e matérias-primas vinculadas à composição de custos dos produtos.</p></div>
-      </header>
-      <div className="catalog-filters">
-        <input aria-label="Buscar material" placeholder="Buscar por nome ou código..." value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
-        <select aria-label="Filtrar categoria" value={category} onChange={(event) => setCategory(event.currentTarget.value)}><option value="">Categoria: Todas</option>{materialTypes.map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select>
-        <select aria-label="Filtrar status" value={status} onChange={(event) => setStatus(event.currentTarget.value)}><option value="">Status: Todos</option><option value="available">Em estoque</option><option value="low">Estoque baixo</option><option value="empty">Sem estoque</option></select>
-        <span className="muted">{filtered.length} {filtered.length === 1 ? 'item cadastrado' : 'itens cadastrados'}</span>
-      </div>
-      <div className="horizontal-card-list">
-        {filtered.map((material) => {
+      {renderMovementHistory?.({
+        onExportMaterials: exportMaterials,
+        onCreateMaterial: () => setEditing({}),
+      })}
+      {materials.length > 0 && <div className="horizontal-card-list">
+        {materials.map((material) => {
           const state = stockState(material);
           const linkedCount = products.filter((product) => product.status !== 'inactive' && (product.composition?.materials || []).some((item) => item.materialId === material.id)).length;
           return <article className={`horizontal-card material-card ${state.className}`} key={material.id}>
@@ -160,12 +145,7 @@ export function MaterialsCatalog({ materials, materialMovements, products, onRun
             </footer>
           </article>;
         })}
-        {!filtered.length && materials.length > 0 && <div className="empty-state"><p>Nenhum material corresponde aos filtros.</p></div>}
-      </div>
-      {renderMovementHistory?.({
-        onExportMaterials: exportMaterials,
-        onCreateMaterial: () => setEditing({}),
-      })}
+      </div>}
     </section>
     {editing && <CatalogModal title={editing.material ? 'Editar material' : 'Novo material'} onClose={() => setEditing(null)}>
       <form className="modal-form" onSubmit={saveMaterial}>
@@ -218,6 +198,7 @@ export function FinishedProductsCatalog({ products, materials, productCost, onRu
   const [materialRows, setMaterialRows] = useState([]);
   const [costRows, setCostRows] = useState(defaultCostRows);
   const currentMaterials = materials;
+  const availableMaterials = currentMaterials.filter((entry) => Number(entry.stock) > 0);
   const visibleProducts = products.filter((item) => {
     const query = search.trim().toLocaleLowerCase('pt-BR');
     const status = item.status === 'inactive' ? 'inactive' : item.status === 'draft' ? 'draft' : 'active';
@@ -338,7 +319,7 @@ export function FinishedProductsCatalog({ products, materials, productCost, onRu
             const material = currentMaterials.find((entry) => entry.id === item.materialId);
             const unitCost = Number(material?.unitCost ?? item.unitCost) || 0;
             return <tr key={`${item.materialId}-${index}`}>
-              <td><select aria-label={`Material da linha ${index + 1}`} value={item.materialId} onChange={(event) => updateMaterialRow(index, 'materialId', event.currentTarget.value)}><option value="">Selecionar material</option>{currentMaterials.map((entry) => <option value={entry.id} key={entry.id}>{entry.name} · {typeLabel(entry.category)}{Number(entry.stock) <= 0 ? ' · sem estoque' : ''}</option>)}</select></td>
+              <td><select aria-label={`Material da linha ${index + 1}`} value={item.materialId} onChange={(event) => updateMaterialRow(index, 'materialId', event.currentTarget.value)}><option value="">Selecionar material</option>{availableMaterials.map((entry) => <option value={entry.id} key={entry.id}>{entry.name} · {typeLabel(entry.category)}</option>)}</select></td>
               <td><span className={`category-tag ${material?.category || ''}`}>{material ? typeLabel(material.category) : '—'}</span></td>
               <td><input aria-label="Quantidade por produto" type="number" min="0.0001" step="0.0001" value={item.quantity} onChange={(event) => updateMaterialRow(index, 'quantity', event.currentTarget.value)} /></td>
               <td>{material?.unit || item.unit || '—'}</td><td>{money(unitCost)}</td><td><strong>{money((Number(item.quantity) || 0) * unitCost)}</strong></td>
@@ -390,17 +371,25 @@ export function FinishedProductsCatalog({ products, materials, productCost, onRu
       </div>
       <div className="horizontal-card-list">
         {visibleProducts.map((product) => {
-          const composition = product.composition || { materials: [], costs: [] };
-          const materialCost = composition.materials.reduce((sum, row) => {
-            const material = currentMaterials.find((entry) => entry.id === row.materialId);
-            return sum + (Number(row.quantity) || 0) * Number(material?.unitCost ?? row.unitCost ?? 0);
+          const compositionMaterials = Array.isArray(product.composition?.materials) ? product.composition.materials : [];
+          const compositionCosts = Array.isArray(product.composition?.costs) ? product.composition.costs : [];
+          const materialCost = compositionMaterials.reduce((sum, row) => {
+            const material = currentMaterials.find((entry) => entry.id === row?.materialId);
+            return sum + (Number(row?.quantity) || 0) * Number(material?.unitCost ?? row?.unitCost ?? 0);
           }, 0);
-          const laborCost = composition.costs.filter((item) => item.nature.toLocaleLowerCase('pt-BR').includes('mão de obra')).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-          const freightCost = composition.costs.filter((item) => item.nature.toLocaleLowerCase('pt-BR').includes('frete') || item.nature.toLocaleLowerCase('pt-BR').includes('depreciação')).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-          const indirectCost = composition.costs.filter((item) => item.classification === 'indirect' && !item.nature.toLocaleLowerCase('pt-BR').includes('frete') && !item.nature.toLocaleLowerCase('pt-BR').includes('depreciação') && !item.nature.toLocaleLowerCase('pt-BR').includes('mão de obra')).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-          const adjusted = composition.materials.some((row) => {
-            const current = currentMaterials.find((item) => item.id === row.materialId);
-            return current && Number(current.unitCost) !== Number(row.unitCost);
+          const laborCost = compositionCosts.filter((item) => String(item?.nature || '').toLocaleLowerCase('pt-BR').includes('mão de obra')).reduce((sum, item) => sum + (Number(item?.amount) || 0), 0);
+          const freightCost = compositionCosts.filter((item) => {
+            const nature = String(item?.nature || '').toLocaleLowerCase('pt-BR');
+            return nature.includes('frete') || nature.includes('depreciação');
+          }).reduce((sum, item) => sum + (Number(item?.amount) || 0), 0);
+          const indirectCost = compositionCosts.filter((item) => {
+            const nature = String(item?.nature || '').toLocaleLowerCase('pt-BR');
+            return item?.classification === 'indirect' && !nature.includes('frete')
+              && !nature.includes('depreciação') && !nature.includes('mão de obra');
+          }).reduce((sum, item) => sum + (Number(item?.amount) || 0), 0);
+          const adjusted = compositionMaterials.some((row) => {
+            const current = currentMaterials.find((item) => item.id === row?.materialId);
+            return current && Number(current.unitCost) !== Number(row?.unitCost);
           });
           const state = product.status === 'inactive' ? 'inactive' : product.status === 'draft' ? 'draft' : 'active';
           return <article className="horizontal-card finished-product-card" key={product.id}>
@@ -409,10 +398,10 @@ export function FinishedProductsCatalog({ products, materials, productCost, onRu
               <div className="catalog-status-price">{adjusted && <span className="catalog-status low">Custo alterado no estoque</span>}<span className={`catalog-status ${state}`}>{state === 'active' ? 'Ativo para venda' : state === 'draft' ? 'Rascunho' : 'Inativo'}</span><strong>Custo Total: {money(productCost(product))}</strong></div>
             </header>
             <div className="finished-cost-grid">
-              <div><small>Materiais & embalagens</small><strong>{money(composition.materials.length ? materialCost : (Number(product.purchaseCost) || 0) + (Number(product.packagingCost) || 0))}</strong><span>{composition.materials.length || 0} insumo(s) do estoque</span></div>
-              <div><small>Mão de obra</small><strong>{money(composition.costs.length ? laborCost : product.laborCost || 0)}</strong><span>Horas / etapas</span></div>
-              <div><small>Frete & depreciação</small><strong>{money(composition.costs.length ? freightCost : 0)}</strong><span>Frete + depreciação</span></div>
-              <div><small>Outros custos indiretos</small><strong>{money(composition.costs.length ? indirectCost : product.otherCost || 0)}</strong><span>Rateios e indiretos</span></div>
+              <div><small>Materiais & embalagens</small><strong>{money(compositionMaterials.length ? materialCost : (Number(product.purchaseCost) || 0) + (Number(product.packagingCost) || 0))}</strong><span>{compositionMaterials.length} insumo(s) do estoque</span></div>
+              <div><small>Mão de obra</small><strong>{money(compositionCosts.length ? laborCost : product.laborCost || 0)}</strong><span>Horas / etapas</span></div>
+              <div><small>Frete & depreciação</small><strong>{money(compositionCosts.length ? freightCost : 0)}</strong><span>Frete + depreciação</span></div>
+              <div><small>Outros custos indiretos</small><strong>{money(compositionCosts.length ? indirectCost : product.otherCost || 0)}</strong><span>Rateios e indiretos</span></div>
             </div>
             {adjusted && <p className="catalog-alert warning"><strong>Reajuste detectado:</strong> Um ou mais insumos vinculados tiveram o custo unitário atualizado no Estoque de Materiais. Revise a composição antes de emitir novos orçamentos.</p>}
             <footer className="catalog-actions">
