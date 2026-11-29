@@ -42,6 +42,8 @@ const makeSeedData = () => {
       { id: 'movimento-caneca-inicial', productId: 'produto-caneca', productName: 'Caneca artesanal', type: 'in', quantity: 14, reason: 'Estoque inicial', createdAt: now, createdBy: demoAdmin.uid },
       { id: 'movimento-caneca-venda', productId: 'produto-caneca', productName: 'Caneca artesanal', type: 'sale', quantity: 2, reason: 'Venda realizada', createdAt: now, createdBy: demoAdmin.uid },
     ],
+    stockReportProducts: [],
+    stockReportMovements: [],
     profiles: [
       { id: demoAdmin.uid, name: 'Administrador demonstração', email: demoAdmin.email, role: 'admin', permissions: ['painel', 'produtos', 'estoque', 'orcamentos', 'vendas', 'despesas', 'historico', 'chat', 'perfis'], active: true, whatsappPhone: '', whatsappOptIn: false, createdAt: now },
       { id: demoColleague.uid, name: 'Colega demonstração', email: demoColleague.email, role: 'custom', permissions: ['historico', 'chat'], active: true, whatsappPhone: '', whatsappOptIn: false, createdAt: now },
@@ -69,6 +71,8 @@ function readData() {
     if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
     if (!Array.isArray(data.chatConversations)) data.chatConversations = [];
     if (!Array.isArray(data.chatMessages)) data.chatMessages = [];
+    if (!Array.isArray(data.stockReportProducts)) data.stockReportProducts = [];
+    if (!Array.isArray(data.stockReportMovements)) data.stockReportMovements = [];
     if (!Array.isArray(data.profiles)) data.profiles = [];
     if (!data.profiles.some((profile) => profile.id === demoAnalyst.uid)) {
       data.profiles.push({
@@ -494,6 +498,69 @@ export async function importStockBatch(groups, fileName, userId, actorName) {
     });
   }
   const { error } = await supabase.rpc('import_stock_batch', { p_changes: changes });
+  if (error) throw error;
+}
+
+export async function listStockReportProducts() {
+  if (demoMode) return readData().stockReportProducts;
+  const { data, error } = await supabase.from('app_records')
+    .select('id, data').eq('collection_name', 'stockReportProducts');
+  if (error) throw error;
+  return (data || []).map((row) => ({ id: row.id, ...(row.data || {}) }));
+}
+
+export async function deleteStockReportProduct(code) {
+  const productCode = String(code || '').trim();
+  if (!productCode || productCode.length > 100) throw new Error('Código do produto importado inválido.');
+  if (demoMode) {
+    writeData((data) => {
+      const productIndex = data.stockReportProducts.findIndex((item) => item.code === productCode);
+      if (productIndex < 0) throw new Error('Produto importado não encontrado.');
+      data.stockReportProducts.splice(productIndex, 1);
+      data.stockReportMovements = data.stockReportMovements
+        .filter((item) => item.productCode !== productCode);
+    });
+    return;
+  }
+  const { error } = await supabase.rpc('delete_stock_report_product', {
+    target_code: productCode,
+  });
+  if (error) throw error;
+}
+
+export async function importStockReportBatch(products, movements) {
+  if (products.length > 500 || movements.length > 500 || (!products.length && !movements.length)) {
+    throw new Error('O lote do relatório deve conter até 500 produtos e 500 movimentações.');
+  }
+  if (demoMode) {
+    writeData((data) => {
+      for (const product of products) {
+        const index = data.stockReportProducts.findIndex((item) => item.code === product.code);
+        const next = { ...product, id: `erp-stock-product-${product.code}` };
+        if (index < 0) data.stockReportProducts.push(next);
+        else data.stockReportProducts[index] = next;
+      }
+      for (const movement of movements) {
+        const key = JSON.stringify([
+          movement.productCode,
+          movement.date,
+          movement.document,
+          movement.purpose,
+          movement.entryQuantity,
+          movement.exitQuantity,
+        ]);
+        const index = data.stockReportMovements.findIndex((item) => item.deduplicationKey === key);
+        const next = { ...movement, id: `erp-stock-movement-${index < 0 ? data.stockReportMovements.length : index}`, deduplicationKey: key };
+        if (index < 0) data.stockReportMovements.push(next);
+        else data.stockReportMovements[index] = next;
+      }
+    });
+    return;
+  }
+  const { error } = await supabase.rpc('import_stock_report_batch', {
+    p_products: products,
+    p_movements: movements,
+  });
   if (error) throw error;
 }
 

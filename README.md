@@ -95,7 +95,9 @@ Depois, saia e entre novamente no app. O administrador pode ativar usuários e a
 
 ## Importar estoque e DRE
 
-Na tela **Controle de estoque**, importe arquivos `.xls`, `.xlsx`, `.csv`, `.txt` ou `.xml`. Os produtos precisam estar cadastrados e são localizados por SKU ou nome exato; as quantidades são somadas ao saldo. A opção **Importar relatório do ERP** aceita `.xls` e `.xlsx` no formato do relatório de posição: SKU na coluna A, produto na B, quantidade em U e total nas colunas X:Z. Linhas de produto cuja soma de X:Z seja igual ou inferior a zero são ignoradas. Não há limite de 200 linhas por arquivo: cada arquivo pode ter até 10 MB, é agrupado por produto e gravado em lotes atômicos de até 200 produtos. Se um lote falhar, os lotes confirmados ficam identificados para retomar sem duplicá-los. Use **Baixar modelo CSV** para obter um exemplo.
+Na tela **Controle de estoque**, use **Adicionar manualmente** para cadastrar um produto e, opcionalmente, seu saldo inicial; **Movimentar estoque** continua disponível para entradas e saídas posteriores. O lápis na tabela de movimentações abre os detalhes de produtos manuais e importados, e permite salvar alterações. A exclusão de um produto importado também remove suas movimentações do relatório, sem alterar o saldo operacional.
+
+Use **Importar movimentação Êxitho (XLS)** para revisar e importar relatórios `.xls` ou `.xlsx` do ERP. Produtos são identificados pelo código e movimentações repetidas são deduplicadas. A gravação é feita em lotes, e as movimentações importadas aparecem junto às manuais com filtros por tipo, movimento, código, produto, origem/finalidade, data e valor. Os dados do relatório permanecem separados do saldo operacional dos produtos.
 
 Na tela **Despesas e DRE**, anexe relatórios `.csv` ou `.pdf` com até 10 MB. O CSV aceita UTF-8 ou Windows-1252; o PDF precisa ter texto selecionável. Os meses e contas detalhadas são lidos para revisão, com sugestões de classificação direta/indireta e seleção do rateio.
 
